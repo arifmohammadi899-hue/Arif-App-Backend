@@ -4213,6 +4213,13 @@ app.post("/api/chat/calls/:id/history", async (req, res) => {
 
 /* END ARIF_CHAT_CALL_SIGNAL_API_V1 */
 
+require("./chat-groups")(app, {
+  marketConfig,
+  marketSession,
+  marketUser,
+  createChatProfilePhotoUrl
+});
+
 require("./chat-stories")(app, {
   marketConfig,
   marketSession,
