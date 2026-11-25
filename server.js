@@ -4048,6 +4048,175 @@ app.get("/api/chat/calls/:id/signals", async (req, res) => {
 });
 
 
+
+/* ARIF_CHAT_CALL_HISTORY_LIST_API_V1 */
+app.get("/api/chat/calls/history", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const session = marketSession(req);
+  if (!session) {
+    return res.status(401).json({ success: false, message: "ابتدا وارد حساب شوید" });
+  }
+
+  try {
+    const { base, key } = marketConfig();
+    const me = await marketUser(session.email);
+    if (!me) {
+      return res.status(404).json({ success: false, message: "حساب کاربری پیدا نشد" });
+    }
+
+    const cq = new URLSearchParams({
+      select: "id,user_one_id,user_two_id",
+      or: "(user_one_id.eq." + me.id + ",user_two_id.eq." + me.id + ")"
+    });
+    const cr = await fetch(base + "/rest/v1/chat_conversations?" + cq, {
+      headers: { apikey: key, Authorization: "Bearer " + key }
+    });
+    if (!cr.ok) throw new Error("call_history_conversations_failed");
+
+    const conversations = await cr.json();
+    const conversationRows = Array.isArray(conversations) ? conversations : [];
+    if (!conversationRows.length) {
+      return res.json({ success: true, current_user_id: String(me.id), calls: [] });
+    }
+
+    const hq = new URLSearchParams({
+      select: "conversation_id",
+      user_id: "eq." + me.id
+    });
+    const hr = await fetch(base + "/rest/v1/chat_hidden_conversations?" + hq, {
+      headers: { apikey: key, Authorization: "Bearer " + key }
+    });
+    if (!hr.ok) throw new Error("call_history_hidden_failed");
+
+    const hiddenRows = await hr.json();
+    const hiddenIds = new Set(
+      (Array.isArray(hiddenRows) ? hiddenRows : []).map(x => String(x.conversation_id))
+    );
+    const visible = conversationRows.filter(c => !hiddenIds.has(String(c.id)));
+    const conversationIds = visible.map(c => String(c.id));
+
+    if (!conversationIds.length) {
+      return res.json({ success: true, current_user_id: String(me.id), calls: [] });
+    }
+
+    const otherByConversation = new Map();
+    const otherIds = [];
+    for (const c of visible) {
+      const otherId = String(Number(c.user_one_id) === Number(me.id) ? c.user_two_id : c.user_one_id);
+      otherByConversation.set(String(c.id), otherId);
+      if (/^[0-9]+$/.test(otherId)) otherIds.push(otherId);
+    }
+
+    const mq = new URLSearchParams({
+      select: "id,conversation_id,sender_id,message_type,message_text,call_id,created_at",
+      conversation_id: "in.(" + conversationIds.join(",") + ")",
+      message_type: "eq.call",
+      order: "created_at.desc",
+      limit: "200"
+    });
+    const mr = await fetch(base + "/rest/v1/chat_messages?" + mq, {
+      headers: { apikey: key, Authorization: "Bearer " + key }
+    });
+    if (!mr.ok) throw new Error("call_history_messages_failed");
+
+    const messages = await mr.json();
+    const rows = Array.isArray(messages) ? messages : [];
+    if (!rows.length) {
+      return res.json({ success: true, current_user_id: String(me.id), calls: [] });
+    }
+
+    const uq = new URLSearchParams({
+      select: "id,phone,first_name,surname,username,profile_photo_path",
+      id: "in.(" + [...new Set(otherIds)].join(",") + ")"
+    });
+    const ur = await fetch(base + "/rest/v1/app_users?" + uq, {
+      headers: { apikey: key, Authorization: "Bearer " + key }
+    });
+    if (!ur.ok) throw new Error("call_history_users_failed");
+
+    const users = await ur.json();
+    const withPhotos = await Promise.all(
+      (Array.isArray(users) ? users : []).map(async u => ({
+        ...u,
+        profile_photo_url: await createChatProfilePhotoUrl(base, key, u.profile_photo_path)
+      }))
+    );
+    const userById = new Map(withPhotos.map(u => [String(u.id), u]));
+
+    const callIds = [...new Set(rows.map(m => String(m.call_id || "")).filter(Boolean))];
+    const initiatorByCall = new Map();
+
+    if (callIds.length) {
+      const sq = new URLSearchParams({
+        select: "call_id,sender_user_id,created_at",
+        call_id: "in.(" + callIds.join(",") + ")",
+        signal_type: "eq.offer",
+        order: "created_at.asc",
+        limit: "500"
+      });
+      const sr = await fetch(base + "/rest/v1/chat_call_signals?" + sq, {
+        headers: { apikey: key, Authorization: "Bearer " + key }
+      });
+      if (sr.ok) {
+        const signals = await sr.json();
+        for (const signal of (Array.isArray(signals) ? signals : [])) {
+          const id = String(signal.call_id || "");
+          if (id && !initiatorByCall.has(id)) {
+            initiatorByCall.set(id, String(signal.sender_user_id || ""));
+          }
+        }
+      }
+    }
+
+    const calls = rows.map(m => {
+      let meta = {};
+      try {
+        meta = JSON.parse(String(m.message_text || "{}"));
+      } catch (_) {}
+
+      const conversationId = String(m.conversation_id);
+      const otherId = otherByConversation.get(conversationId) || "";
+      const other = userById.get(otherId) || {};
+      const name = [other.first_name, other.surname].filter(Boolean).join(" ").trim()
+        || String(other.username || other.phone || "مخاطب");
+
+      const callId = String(m.call_id || meta.call_id || "");
+      const initiator = initiatorByCall.get(callId) || "";
+      const direction = initiator
+        ? (initiator === String(me.id) ? "outgoing" : "incoming")
+        : (String(m.sender_id) === String(me.id) ? "outgoing" : "incoming");
+
+      return {
+        id: m.id,
+        conversation_id: conversationId,
+        other_user_id: otherId,
+        other_user_name: name,
+        other_user_phone: String(other.phone || ""),
+        other_user_profile_photo_url: String(other.profile_photo_url || ""),
+        call_id: callId,
+        mode: meta.mode === "video" ? "video" : "audio",
+        status: String(meta.status || "completed"),
+        duration_seconds: Number(meta.duration_seconds) || 0,
+        direction,
+        created_at: m.created_at
+      };
+    });
+
+    return res.json({
+      success: true,
+      current_user_id: String(me.id),
+      calls
+    });
+  } catch (e) {
+    console.error("ARIF_CALL_HISTORY_LIST_ERROR:", String(e.message || e).slice(0, 180));
+    return res.status(503).json({
+      success: false,
+      message: "دریافت تاریخچه تماس‌ها ناموفق بود"
+    });
+  }
+});
+/* END ARIF_CHAT_CALL_HISTORY_LIST_API_V1 */
+
 /* ARIF_CHAT_CALL_HISTORY_API_V1 */
 app.post("/api/chat/calls/:id/history", async (req, res) => {
   res.set("Cache-Control", "no-store");
