@@ -123,7 +123,14 @@ module.exports = function installArifAI(app, { marketSession, marketConfig }) {
       );
 
       if (!aiResponse.ok) {
-        console.error("ARIF_AI_UPSTREAM_STATUS:", aiResponse.status);
+        const upstreamError = await aiResponse.json().catch(() => ({}));
+        const apiError = upstreamError.error || {};
+        console.error("ARIF_AI_UPSTREAM_ERROR:", JSON.stringify({
+          status: aiResponse.status,
+          type: apiError.type || null,
+          code: apiError.code || null,
+          message: String(apiError.message || "").slice(0, 500)
+        }));
         return res.status(502).json({
           success: false,
           message: "ارتباط با هوش مصنوعی ناموفق بود. دوباره تلاش کنید"
