@@ -109,7 +109,7 @@ module.exports = function installArifAI(app, { marketSession, marketConfig }) {
 
       const aiResponse = await fetch(
         "https://generativelanguage.googleapis.com/v1beta/models/" +
-          (process.env.GEMINI_MODEL || "gemini-2.5-flash-lite") +
+          (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite") +
           ":generateContent",
         {
           method: "POST",
