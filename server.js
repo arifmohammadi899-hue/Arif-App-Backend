@@ -3436,6 +3436,7 @@ app.get("/api/chat/conversations/:id/presence", async (req, res) => {
 require("./otp")(app);
 require("./sms-otp")(app);
 require("./password-auth")(app);
+require("./arif-ai")(app, { marketSession, marketConfig });
 // SMS OTP disabled
 
 app.get("/api/app-version", (req, res) => {
