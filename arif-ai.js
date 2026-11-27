@@ -26,11 +26,11 @@ module.exports = function installArifAI(app, { marketSession, marketConfig }) {
         });
       }
 
-      const apiKey = process.env.OPENAI_API_KEY;
+      const apiKey = process.env.GEMINI_API_KEY;
       if (!apiKey) {
         return res.status(503).json({
           success: false,
-          message: "سرویس هوش مصنوعی هنوز تنظیم نشده است"
+          message: "کلید Gemini تنظیم نشده است"
         });
       }
 
@@ -102,34 +102,44 @@ module.exports = function installArifAI(app, { marketSession, marketConfig }) {
 
       input.push({ role: "user", content: message });
 
+      const geminiContents = input.map(item => ({
+        role: item.role === "assistant" ? "model" : "user",
+        parts: [{ text: item.content }]
+      }));
+
       const aiResponse = await fetch(
-        "https://api.openai.com/v1/responses",
+        "https://generativelanguage.googleapis.com/v1beta/models/" +
+          (process.env.GEMINI_MODEL || "gemini-2.5-flash-lite") +
+          ":generateContent",
         {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: "Bearer " + apiKey
+            "x-goog-api-key": apiKey
           },
           body: JSON.stringify({
-            model: process.env.OPENAI_MODEL || "gpt-6-luna",
-            instructions:
-              "تو دستیار هوشمند ARIF AI هستی. به فارسی یا دری روان، محترمانه و روشن پاسخ بده. اگر کاربر به زبان دیگری نوشت، به همان زبان پاسخ بده. درباره امکانات ARIF APP شامل آگاهی کار، بازار خرید و فروش و پیام‌رسانی کمک کن. پاسخ‌ها دقیق و مفید باشند. اگر پاسخ چیزی را نمی‌دانی، صادقانه بگو.",
-            input,
-            max_output_tokens: 500,
-            store: false
+            systemInstruction: {
+              parts: [{
+                text: "تو دستیار هوشمند ARIF AI هستی. به فارسی یا دری روان، محترمانه و روشن پاسخ بده. اگر کاربر به زبان دیگری نوشت، به همان زبان پاسخ بده. درباره امکانات ARIF APP شامل آگاهی کار، بازار خرید و فروش و پیام‌رسانی کمک کن. پاسخ‌ها دقیق و مفید باشند. اگر پاسخ چیزی را نمی‌دانی، صادقانه بگو."
+              }]
+            },
+            contents: geminiContents,
+            generationConfig: {
+              maxOutputTokens: 500
+            }
           }),
           signal: AbortSignal.timeout(45000)
         }
       );
 
+      const data = await aiResponse.json().catch(() => ({}));
+
       if (!aiResponse.ok) {
-        const upstreamError = await aiResponse.json().catch(() => ({}));
-        const apiError = upstreamError.error || {};
-        console.error("ARIF_AI_UPSTREAM_ERROR:", JSON.stringify({
+        const apiError = data.error || {};
+        console.error("ARIF_AI_GEMINI_ERROR:", JSON.stringify({
           status: aiResponse.status,
-          type: apiError.type || null,
-          code: apiError.code || null,
-          message: String(apiError.message || "").slice(0, 500)
+          code: apiError.status || null,
+          message: String(apiError.message || "").slice(0, 400)
         }));
         return res.status(502).json({
           success: false,
@@ -137,17 +147,10 @@ module.exports = function installArifAI(app, { marketSession, marketConfig }) {
         });
       }
 
-      const data = await aiResponse.json();
-
-      const answer = typeof data.output_text === "string"
-        ? data.output_text.trim()
-        : (data.output || [])
-            .filter(item => item.type === "message")
-            .flatMap(item => item.content || [])
-            .filter(item => item.type === "output_text")
-            .map(item => item.text || "")
-            .join("\n")
-            .trim();
+      const answer = (data.candidates?.[0]?.content?.parts || [])
+        .map(part => part.text || "")
+        .join("\n")
+        .trim();
 
       if (!answer) {
         return res.status(502).json({
