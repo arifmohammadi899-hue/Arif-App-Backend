@@ -261,13 +261,6 @@ module.exports = function installArifAI(app, { marketSession, marketConfig }) {
             uses: 1,
             expireTime: new Date(now + 15 * 60 * 1000).toISOString(),
             newSessionExpireTime: new Date(now + 60 * 1000).toISOString(),
-            liveConnectConstraints: {
-              model: "models/gemini-3.1-flash-live-preview",
-              config: {
-                responseModalities: ["AUDIO"],
-                sessionResumption: {}
-              }
-            }
           }),
           signal: AbortSignal.timeout(20000)
         }
