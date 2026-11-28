@@ -176,4 +176,134 @@ module.exports = function installArifAI(app, { marketSession, marketConfig }) {
       });
     }
   });
+
+
+  // ARIF AI LIVE VOICE TOKEN
+  app.post("/api/ai/live-token", async (req, res) => {
+    console.log("ARIF_AI_LIVE_TOKEN_ROUTE_REACHED");
+    res.set("Cache-Control", "no-store");
+
+    try {
+      const session = marketSession(req);
+      if (!session || !session.email) {
+        return res.status(401).json({
+          success: false,
+          message: "ابتدا وارد حساب خود شوید"
+        });
+      }
+
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        return res.status(503).json({
+          success: false,
+          message: "کلید Gemini تنظیم نشده است"
+        });
+      }
+
+      const { base, key } = marketConfig();
+      const q = new URLSearchParams({
+        select: "id,email,phone_verified",
+        email: "eq." + session.email,
+        limit: "1"
+      });
+
+      const userResponse = await fetch(
+        base + "/rest/v1/app_users?" + q,
+        {
+          headers: {
+            apikey: key,
+            Authorization: "Bearer " + key
+          },
+          signal: AbortSignal.timeout(15000)
+        }
+      );
+
+      if (!userResponse.ok) {
+        throw new Error("live_user_lookup_failed");
+      }
+
+      const users = await userResponse.json();
+      const user = Array.isArray(users) ? users[0] : null;
+
+      if (!user || user.phone_verified !== true) {
+        return res.status(403).json({
+          success: false,
+          message: "ابتدا شماره تلفن خود را تأیید کنید"
+        });
+      }
+
+      const now = Date.now();
+      const bucketKey = "live:" + session.email;
+      const bucket = aiRateLimits.get(bucketKey);
+
+      if (bucket && now - bucket.start < 60000 && bucket.count >= 5) {
+        return res.status(429).json({
+          success: false,
+          message: "درخواست‌های صوتی زیاد است. یک دقیقه دیگر تلاش کنید"
+        });
+      }
+
+      if (!bucket || now - bucket.start >= 60000) {
+        aiRateLimits.set(bucketKey, { start: now, count: 1 });
+      } else {
+        bucket.count++;
+      }
+
+      const tokenResponse = await fetch(
+        "https://generativelanguage.googleapis.com/v1alpha/auth_tokens",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey
+          },
+          body: JSON.stringify({
+            uses: 1,
+            expireTime: new Date(now + 15 * 60 * 1000).toISOString(),
+            newSessionExpireTime: new Date(now + 60 * 1000).toISOString(),
+            liveConnectConstraints: {
+              model: "models/gemini-3.1-flash-live-preview",
+              config: {
+                responseModalities: ["AUDIO"],
+                sessionResumption: {}
+              }
+            }
+          }),
+          signal: AbortSignal.timeout(20000)
+        }
+      );
+
+      const data = await tokenResponse.json().catch(() => ({}));
+
+      if (!tokenResponse.ok || !data.name) {
+        console.error("ARIF_AI_LIVE_TOKEN_ERROR:", JSON.stringify({
+          status: tokenResponse.status,
+          message: String(data.error?.message || "").slice(0, 300)
+        }));
+
+        return res.status(502).json({
+          success: false,
+          message: "ساخت توکن گفت‌وگوی صوتی ناموفق بود"
+        });
+      }
+
+      return res.json({
+        success: true,
+        token: data.name,
+        model: "gemini-3.1-flash-live-preview"
+      });
+
+    } catch (error) {
+      console.error(
+        "ARIF_AI_LIVE_TOKEN_ERROR:",
+        String(error.message || error).slice(0, 150)
+      );
+
+      return res.status(503).json({
+        success: false,
+        message: "فعلاً امکان فعال‌سازی گفت‌وگوی صوتی وجود ندارد"
+      });
+    }
+  });
+
 };
