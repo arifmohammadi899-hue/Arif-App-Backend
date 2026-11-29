@@ -162,7 +162,7 @@ module.exports = function registerChatStories(app, deps) {
 
       const { base, key } = marketConfig();
       const q = new URLSearchParams({
-        select: "id,first_name,surname,username,profile_photo_path",
+        select: "id,phone,first_name,surname,username,profile_photo_path",
         id: "eq." + targetId,
         limit: "1"
       });
@@ -216,6 +216,7 @@ module.exports = function registerChatStories(app, deps) {
           id: user.id,
           first_name: user.first_name || "",
           surname: user.surname || "",
+          phone: user.phone || "",
           username: user.username || "",
           profile_photo_url: photo
         }
