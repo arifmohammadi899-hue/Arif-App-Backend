@@ -1,6 +1,52 @@
 require("dotenv").config();
 const express = require("express");
 
+// ARIF_FCM_ADMIN_INIT_V1
+const {
+  initializeApp: initializeFirebaseApp,
+  cert: firebaseCert,
+  getApps: getFirebaseApps
+} = require("firebase-admin/app");
+const {
+  getMessaging: getFirebaseMessaging
+} = require("firebase-admin/messaging");
+
+let arifFirebaseMessaging = null;
+
+try {
+  const rawServiceAccount = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+
+  if (rawServiceAccount) {
+    const serviceAccount = JSON.parse(rawServiceAccount);
+    if (serviceAccount.private_key) {
+      serviceAccount.private_key =
+        serviceAccount.private_key.replace(/\\n/g, "\n");
+    }
+
+    const existingFirebaseApp = getFirebaseApps().find(
+      item => item.name === "arif-app-fcm"
+    );
+
+    const firebaseApp = existingFirebaseApp || initializeFirebaseApp(
+      { credential: firebaseCert(serviceAccount) },
+      "arif-app-fcm"
+    );
+
+    arifFirebaseMessaging = getFirebaseMessaging(firebaseApp);
+    console.log("ARIF_FCM_ADMIN_READY");
+  } else {
+    console.warn("ARIF_FCM_DISABLED: service account environment variable missing");
+  }
+} catch (error) {
+  arifFirebaseMessaging = null;
+  console.error(
+    "ARIF_FCM_INIT_ERROR:",
+    String(error.message || error).slice(0, 180)
+  );
+}
+// END ARIF_FCM_ADMIN_INIT_V1
+
+
 const app = express();
 app.set("trust proxy", 1);
 app.use((req, res, next) => {
@@ -2319,7 +2365,18 @@ app.post("/api/chat/conversations/:id/messages", async (req, res) => {
     });
 
     const rows = await r.json();
-    return res.status(201).json({ success: true, message: Array.isArray(rows) ? rows[0] : null });
+    const savedMessage = Array.isArray(rows) ? rows[0] : null;
+
+    await arifSendChatMessagePush(
+      arifChatOtherUserId(conversation, me.id),
+      me.id,
+      conversationId,
+      "text",
+      messageText,
+      savedMessage && savedMessage.id
+    );
+
+    return res.status(201).json({ success: true, message: savedMessage });
   } catch (e) {
     console.error("ARIF_CHAT_SEND_ERROR:", String(e.message || e).slice(0, 150));
     return res.status(503).json({ success: false, message: "ارسال پیام ناموفق بود" });
@@ -2430,6 +2487,16 @@ app.post("/api/chat/conversations/:id/images", async (req, res) => {
 
     const rows = await r.json();
     const message = Array.isArray(rows) ? rows[0] : null;
+
+    await arifSendChatMessagePush(
+      arifChatOtherUserId(conversation, me.id),
+      me.id,
+      conversationId,
+      "image",
+      "",
+      message && message.id
+    );
+
     return res.status(201).json({
       success: true,
       message: message ? {
@@ -2733,6 +2800,16 @@ app.post("/api/chat/conversations/:id/media/complete", async (req, res) => {
 
     const rows = await r.json();
     const message = Array.isArray(rows) ? rows[0] : null;
+
+    await arifSendChatMessagePush(
+      arifChatOtherUserId(conversation, me.id),
+      me.id,
+      conversationId,
+      messageType,
+      "",
+      message && message.id
+    );
+
     const signedUrl = await arifChatSignedImage(path);
 
     return res.status(201).json({
@@ -3812,6 +3889,331 @@ app.get("/api/chat/calls/:id/ice-servers", async (req, res) => {
   }
 });
 
+
+// ARIF_FCM_TOKEN_API_V1
+app.post("/api/chat/push-token", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+
+  const session = marketSession(req);
+  if (!session) {
+    return res.status(401).json({
+      success: false,
+      message: "ابتدا وارد حساب شوید"
+    });
+  }
+
+  try {
+    const { base, key } = marketConfig();
+    const me = await marketUser(session.email);
+
+    if (!me) {
+      return res.status(404).json({
+        success: false,
+        message: "حساب کاربری پیدا نشد"
+      });
+    }
+
+    const token = String((req.body || {}).token || "").trim();
+    const platform = String((req.body || {}).platform || "android");
+
+    if (token.length < 50 || token.length > 4096 ||
+        !/^[A-Za-z0-9:_-]+$/.test(token)) {
+      return res.status(400).json({
+        success: false,
+        message: "توکن دستگاه معتبر نیست"
+      });
+    }
+
+    if (platform !== "android") {
+      return res.status(400).json({
+        success: false,
+        message: "نوع دستگاه پشتیبانی نمی‌شود"
+      });
+    }
+
+    const query = new URLSearchParams({ on_conflict: "fcm_token" });
+    const saved = await fetch(
+      base + "/rest/v1/user_fcm_tokens?" + query.toString(),
+      {
+        method: "POST",
+        headers: {
+          apikey: key,
+          Authorization: "Bearer " + key,
+          "Content-Type": "application/json",
+          Prefer: "resolution=merge-duplicates,return=minimal"
+        },
+        body: JSON.stringify({
+          user_id: String(me.id),
+          fcm_token: token,
+          platform: platform,
+          is_active: true,
+          updated_at: new Date().toISOString()
+        })
+      }
+    );
+
+    if (!saved.ok) {
+      console.error(
+        "ARIF_FCM_TOKEN_SAVE_ERROR:",
+        saved.status,
+        (await saved.text()).slice(0, 180)
+      );
+      return res.status(503).json({
+        success: false,
+        message: "ثبت توکن اعلان ناموفق بود"
+      });
+    }
+
+    return res.json({ success: true });
+  } catch (error) {
+    console.error(
+      "ARIF_FCM_TOKEN_POST_ERROR:",
+      String(error.message || error).slice(0, 150)
+    );
+    return res.status(503).json({
+      success: false,
+      message: "خطا در ثبت توکن اعلان"
+    });
+  }
+});
+
+app.delete("/api/chat/push-token", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+
+  const session = marketSession(req);
+  if (!session) {
+    return res.status(401).json({
+      success: false,
+      message: "ابتدا وارد حساب شوید"
+    });
+  }
+
+  try {
+    const { base, key } = marketConfig();
+    const me = await marketUser(session.email);
+
+    if (!me) {
+      return res.status(404).json({
+        success: false,
+        message: "حساب کاربری پیدا نشد"
+      });
+    }
+
+    const token = String((req.body || {}).token || "").trim();
+    if (token.length < 50 || token.length > 4096) {
+      return res.status(400).json({
+        success: false,
+        message: "توکن دستگاه معتبر نیست"
+      });
+    }
+
+    const query = new URLSearchParams({
+      fcm_token: "eq." + token,
+      user_id: "eq." + String(me.id)
+    });
+
+    const removed = await fetch(
+      base + "/rest/v1/user_fcm_tokens?" + query.toString(),
+      {
+        method: "DELETE",
+        headers: {
+          apikey: key,
+          Authorization: "Bearer " + key,
+          Prefer: "return=minimal"
+        }
+      }
+    );
+
+    if (!removed.ok) {
+      console.error("ARIF_FCM_TOKEN_DELETE_ERROR:", removed.status);
+      return res.status(503).json({
+        success: false,
+        message: "حذف توکن اعلان ناموفق بود"
+      });
+    }
+
+    return res.json({ success: true });
+  } catch (error) {
+    console.error(
+      "ARIF_FCM_TOKEN_DELETE_ERROR:",
+      String(error.message || error).slice(0, 150)
+    );
+    return res.status(503).json({
+      success: false,
+      message: "خطا در حذف توکن اعلان"
+    });
+  }
+});
+
+async function arifSendIncomingCallPush(recipientUserId, callerUserId, conversationId, callId, mode) {
+  if (!arifFirebaseMessaging) return;
+
+  try {
+    const { base, key } = marketConfig();
+    const query = new URLSearchParams({
+      select: "fcm_token",
+      user_id: "eq." + String(recipientUserId),
+      is_active: "eq.true"
+    });
+
+    const response = await fetch(
+      base + "/rest/v1/user_fcm_tokens?" + query.toString(),
+      {
+        headers: {
+          apikey: key,
+          Authorization: "Bearer " + key
+        }
+      }
+    );
+
+    if (!response.ok) {
+      console.error("ARIF_FCM_TOKEN_LOOKUP_ERROR:", response.status);
+      return;
+    }
+
+    const rows = await response.json();
+    const tokens = [...new Set(
+      (Array.isArray(rows) ? rows : [])
+        .map(row => String(row.fcm_token || ""))
+        .filter(token => token.length >= 50 && token.length <= 4096)
+    )].slice(0, 500);
+
+    if (!tokens.length) return;
+
+    const result = await arifFirebaseMessaging.sendEachForMulticast({
+      tokens,
+      data: {
+        type: "incoming_call",
+        conversationId: String(conversationId),
+        callId: String(callId),
+        callerId: String(callerUserId),
+        callerName: "تماس ورودی",
+        mode: mode === "video" ? "video" : "audio"
+      },
+      android: {
+        priority: "high",
+        ttl: 60000
+      }
+    });
+
+    console.log(
+      "ARIF_FCM_CALL_PUSH_RESULT:",
+      "success=" + result.successCount,
+      "failure=" + result.failureCount
+    );
+  } catch (error) {
+    console.error(
+      "ARIF_FCM_CALL_PUSH_ERROR:",
+      String(error.message || error).slice(0, 180)
+    );
+  }
+}
+
+async function arifSendChatMessagePush(
+  recipientUserId,
+  senderUserId,
+  conversationId,
+  messageType,
+  messageText,
+  messageId
+) {
+  if (!arifFirebaseMessaging || !recipientUserId) return;
+  if (String(recipientUserId) === String(senderUserId)) return;
+
+  try {
+    const { base, key } = marketConfig();
+
+    const tokenQuery = new URLSearchParams({
+      select: "fcm_token",
+      user_id: "eq." + String(recipientUserId),
+      is_active: "eq.true"
+    });
+
+    const userQuery = new URLSearchParams({
+      select: "first_name,surname,username",
+      id: "eq." + String(senderUserId),
+      limit: "1"
+    });
+
+    const [tokenResponse, userResponse] = await Promise.all([
+      fetch(base + "/rest/v1/user_fcm_tokens?" + tokenQuery, {
+        headers: { apikey: key, Authorization: "Bearer " + key }
+      }),
+      fetch(base + "/rest/v1/app_users?" + userQuery, {
+        headers: { apikey: key, Authorization: "Bearer " + key }
+      })
+    ]);
+
+    if (!tokenResponse.ok) {
+      console.error("ARIF_FCM_MESSAGE_TOKEN_ERROR:", tokenResponse.status);
+      return;
+    }
+
+    const tokenRows = await tokenResponse.json();
+    const tokens = [...new Set(
+      (Array.isArray(tokenRows) ? tokenRows : [])
+        .map(row => String(row.fcm_token || ""))
+        .filter(token => token.length >= 50 && token.length <= 4096)
+    )].slice(0, 500);
+
+    if (!tokens.length) return;
+
+    let senderName = "کاربر عارف";
+
+    if (userResponse.ok) {
+      const users = await userResponse.json();
+      const sender = Array.isArray(users) ? users[0] : null;
+
+      if (sender) {
+        senderName =
+          [sender.first_name, sender.surname]
+            .filter(Boolean).join(" ").trim() ||
+          String(sender.username || "کاربر عارف");
+      }
+    }
+
+    const type = ["text", "image", "audio", "video"].includes(messageType)
+      ? messageType
+      : "text";
+
+    const preview = type === "text"
+      ? String(messageText || "").replace(/\s+/g, " ").slice(0, 180)
+      : type === "image" ? "🖼️ عکس جدید"
+      : type === "audio" ? "🎤 پیام صوتی جدید"
+      : "🎬 ویدیوی جدید";
+
+    const result = await arifFirebaseMessaging.sendEachForMulticast({
+      tokens,
+      data: {
+        type: "chat_message",
+        conversationId: String(conversationId),
+        senderId: String(senderUserId),
+        senderName: String(senderName).slice(0, 100),
+        messageType: type,
+        messageText: preview,
+        messageId: String(messageId || "")
+      },
+      android: {
+        priority: "high",
+        ttl: 86400000
+      }
+    });
+
+    console.log(
+      "ARIF_FCM_MESSAGE_PUSH_RESULT:",
+      "success=" + result.successCount,
+      "failure=" + result.failureCount
+    );
+  } catch (error) {
+    console.error(
+      "ARIF_FCM_MESSAGE_PUSH_ERROR:",
+      String(error.message || error).slice(0, 180)
+    );
+  }
+}
+
+// END ARIF_FCM_TOKEN_API_V1
+
 const ARIF_CALL_SIGNAL_TYPES = [
   "offer", "answer", "candidate", "reject", "hangup", "busy"
 ];
@@ -3929,6 +4331,17 @@ app.post("/api/chat/calls/:id/signals", async (req, res) => {
     }
 
     const rows = await insert.json();
+
+    if (signalType === "offer") {
+      await arifSendIncomingCallPush(
+        otherId,
+        me.id,
+        conversationId,
+        callId,
+        payload.mode
+      );
+    }
+
     return res.json({
       success: true,
       signal: Array.isArray(rows) ? rows[0] : null
