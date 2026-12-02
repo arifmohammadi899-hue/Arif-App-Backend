@@ -1841,6 +1841,80 @@ async function arifChatSignedImage(path) {
 }
 
 
+
+app.post("/api/chat/conversations/hide", async (req, res) => {
+  const session = marketSession(req);
+  if (!session) {
+    return res.status(401).json({ success: false, message: "ابتدا وارد حساب شوید" });
+  }
+
+  try {
+    const input = req.body && req.body.conversation_ids;
+    if (!Array.isArray(input) || input.length > 100) {
+      return res.status(400).json({ success: false, message: "فهرست گفتگوها معتبر نیست" });
+    }
+
+    const ids = [...new Set(input.map(v => String(v).trim()).filter(v => /^[0-9]+$/.test(v)))];
+    if (!ids.length) {
+      return res.status(400).json({ success: false, message: "شناسه گفتگو ارسال نشده است" });
+    }
+
+    const me = await marketUser(session.email);
+    if (!me) {
+      return res.status(404).json({ success: false, message: "حساب کاربری پیدا نشد" });
+    }
+
+    const { base, key } = marketConfig();
+    const myId = Number(me.id);
+    const q = new URLSearchParams({
+      select: "id",
+      id: "in.(" + ids.join(",") + ")",
+      or: "(user_one_id.eq." + myId + ",user_two_id.eq." + myId + ")"
+    });
+
+    const check = await fetch(base + "/rest/v1/chat_conversations?" + q, {
+      headers: { apikey: key, Authorization: "Bearer " + key }
+    });
+    if (!check.ok) throw new Error("conversation_membership_check_failed");
+
+    const rows = await check.json();
+    const validIds = [...new Set((Array.isArray(rows) ? rows : []).map(c => String(c.id)))];
+
+    if (!validIds.length) {
+      return res.json({ success: true, hidden_count: 0 });
+    }
+
+    const hiddenRows = validIds.map(id => ({
+      user_id: myId,
+      conversation_id: Number(id)
+    }));
+
+    const save = await fetch(
+      base + "/rest/v1/chat_hidden_conversations?on_conflict=user_id,conversation_id",
+      {
+        method: "POST",
+        headers: {
+          apikey: key,
+          Authorization: "Bearer " + key,
+          "Content-Type": "application/json",
+          Prefer: "resolution=merge-duplicates,return=minimal"
+        },
+        body: JSON.stringify(hiddenRows)
+      }
+    );
+
+    if (!save.ok) throw new Error("conversation_hide_save_failed");
+
+    return res.json({ success: true, hidden_count: validIds.length });
+  } catch (e) {
+    console.error("ARIF_CHAT_HIDE_ERROR:", String(e.message || e).slice(0, 150));
+    return res.status(503).json({
+      success: false,
+      message: "حذف گفتگوها از فهرست ناموفق بود"
+    });
+  }
+});
+
 app.get("/api/chat/conversations", async (req, res) => {
   res.set("Cache-Control", "no-store");
   const session = marketSession(req);
@@ -1869,7 +1943,22 @@ app.get("/api/chat/conversations", async (req, res) => {
     if (!r.ok) throw new Error("chat_conversations_read_failed");
 
     const rows = await r.json();
-    const conversations = Array.isArray(rows) ? rows : [];
+    let conversations = Array.isArray(rows) ? rows : [];
+
+    const hq = new URLSearchParams({
+      select: "conversation_id",
+      user_id: "eq." + myId
+    });
+    const hr = await fetch(base + "/rest/v1/chat_hidden_conversations?" + hq, {
+      headers: { apikey: key, Authorization: "Bearer " + key }
+    });
+    if (!hr.ok) throw new Error("chat_hidden_conversations_read_failed");
+    const hiddenRows = await hr.json();
+    const hiddenIds = new Set(
+      (Array.isArray(hiddenRows) ? hiddenRows : []).map(x => String(x.conversation_id))
+    );
+    conversations = conversations.filter(c => !hiddenIds.has(String(c.id)));
+
     if (!conversations.length) {
       return res.json({ success: true, current_user_id: myId, conversations: [] });
     }
@@ -2286,6 +2375,9 @@ app.get("/api/chat/conversations/:id/messages", async (req, res) => {
       image_url: m.message_type === "image" ? await arifChatSignedImage(m.image_path) : null,
       video_url: m.message_type === "video" ? await arifChatSignedImage(m.image_path) : null,
       audio_url: m.message_type === "audio" ? await arifChatSignedImage(m.image_path) : null,
+      file_url: typeof m.message_text === "string" && m.message_text.startsWith("__arif_file_v1__")
+        ? await arifChatSignedImage(m.image_path)
+        : null,
       created_at: m.created_at,
       read_at: m.read_at || null
     })));
@@ -2535,7 +2627,23 @@ app.post("/api/chat/conversations/:id/media/upload-token", async (req, res) => {
     "video/mp4": "mp4",
     "video/quicktime": "mov",
     "video/webm": "webm",
-    "audio/webm": "webm"
+    "audio/webm": "webm",
+    "audio/mpeg": "mp3",
+    "audio/mp4": "m4a",
+    "audio/ogg": "ogg",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/aac": "aac",
+    "audio/flac": "flac",
+    "application/pdf": "pdf",
+    "text/plain": "txt",
+    "application/msword": "doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/vnd.ms-excel": "xls",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "application/vnd.ms-powerpoint": "ppt",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+    "application/zip": "zip"
   };
 
   if (!/^[0-9]+$/.test(conversationId) ||
@@ -2644,7 +2752,23 @@ app.post("/api/chat/conversations/:id/media/complete", async (req, res) => {
     "video/mp4": "mp4",
     "video/quicktime": "mov",
     "video/webm": "webm",
-    "audio/webm": "webm"
+    "audio/webm": "webm",
+    "audio/mpeg": "mp3",
+    "audio/mp4": "m4a",
+    "audio/ogg": "ogg",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/aac": "aac",
+    "audio/flac": "flac",
+    "application/pdf": "pdf",
+    "text/plain": "txt",
+    "application/msword": "doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/vnd.ms-excel": "xls",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "application/vnd.ms-powerpoint": "ppt",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+    "application/zip": "zip"
   };
 
   if (!/^[0-9]+$/.test(conversationId) ||
@@ -2680,7 +2804,7 @@ app.post("/api/chat/conversations/:id/media/complete", async (req, res) => {
     const prefix = conversationId + "/" + me.id + "/";
     const filename = path.startsWith(prefix) ? path.slice(prefix.length) : "";
 
-    if (!/^[0-9a-f-]{36}\.(jpg|png|webp|mp4|mov|webm)$/i.test(filename) ||
+    if (!/^[0-9a-f-]{36}\.(jpg|png|webp|mp4|mov|webm|mp3|m4a|ogg|wav|aac|flac|pdf|txt|doc|docx|xls|xlsx|ppt|pptx|zip)$/i.test(filename) ||
         !filename.toLowerCase().endsWith("." + types[mime])) {
       return res.status(400).json({
         success: false,
@@ -2731,8 +2855,43 @@ app.post("/api/chat/conversations/:id/media/complete", async (req, res) => {
       });
     }
 
-    const messageType = mime.startsWith("audio/") ? "audio" :
+    const mediaKind = String(req.body.media_kind || "").trim().toLowerCase();
+    const rawFileName = String(req.body.file_name || "");
+    const fileName = rawFileName
+      .replace(/[\/\\\u0000-\u001f\u007f]/g, "_")
+      .trim()
+      .slice(0, 120) || "attachment";
+
+    if (
+      (mediaKind && !["audio", "file", "music"].includes(mediaKind)) ||
+      (mediaKind === "music" && !mime.startsWith("audio/")) ||
+      (mediaKind === "file" && !(mime.startsWith("application/") || mime.startsWith("text/")))
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "نوع پیوست معتبر نیست"
+      });
+    }
+
+    const isFile = mediaKind === "file";
+    const isMusic = mediaKind === "music";
+    const messageType = isFile ? "text" :
+      isMusic ? "audio" :
+      mime.startsWith("audio/") ? "audio" :
       mime.startsWith("video/") ? "video" : "image";
+
+    const attachmentMeta = JSON.stringify({
+      name: fileName,
+      mime,
+      size
+    });
+
+    const messageText = isFile
+      ? "__arif_file_v1__" + attachmentMeta
+      : isMusic
+        ? "__arif_music_v1__" + attachmentMeta
+        : null;
+
     const disappearingSeconds = Number(conversation.disappearing_seconds || 0);
 
     const r = await fetch(base + "/rest/v1/chat_messages", {
@@ -2747,7 +2906,7 @@ app.post("/api/chat/conversations/:id/media/complete", async (req, res) => {
         conversation_id: Number(conversationId),
         sender_id: me.id,
         message_type: messageType,
-        message_text: null,
+        message_text: messageText,
         image_path: path,
         expires_at: disappearingSeconds > 0
           ? new Date(Date.now() + disappearingSeconds * 1000).toISOString()
@@ -2781,36 +2940,67 @@ app.post("/api/chat/conversations/:id/media/complete", async (req, res) => {
       });
     }
 
-    await fetch(
-      base + "/rest/v1/chat_conversations?id=eq." +
-        encodeURIComponent(conversationId),
-      {
-        method: "PATCH",
-        headers: {
-          apikey: key,
-          Authorization: "Bearer " + key,
-          "Content-Type": "application/json",
-          Prefer: "return=minimal"
-        },
-        body: JSON.stringify({
-          last_message_at: new Date().toISOString()
-        })
-      }
-    );
+    try {
+      await fetch(
+        base + "/rest/v1/chat_conversations?id=eq." +
+          encodeURIComponent(conversationId),
+        {
+          method: "PATCH",
+          headers: {
+            apikey: key,
+            Authorization: "Bearer " + key,
+            "Content-Type": "application/json",
+            Prefer: "return=minimal"
+          },
+          body: JSON.stringify({
+            last_message_at: new Date().toISOString()
+          })
+        }
+      );
+    } catch (updateError) {
+      console.error(
+        "ARIF_CHAT_MEDIA_CONVERSATION_UPDATE_ERROR:",
+        String(updateError.message || updateError).slice(0, 150)
+      );
+    }
 
-    const rows = await r.json();
+    let rows = [];
+    try {
+      rows = await r.json();
+    } catch (parseError) {
+      console.error(
+        "ARIF_CHAT_MEDIA_RESPONSE_PARSE_ERROR:",
+        String(parseError.message || parseError).slice(0, 150)
+      );
+    }
+
     const message = Array.isArray(rows) ? rows[0] : null;
 
-    await arifSendChatMessagePush(
-      arifChatOtherUserId(conversation, me.id),
-      me.id,
-      conversationId,
-      messageType,
-      "",
-      message && message.id
-    );
+    try {
+      await arifSendChatMessagePush(
+        arifChatOtherUserId(conversation, me.id),
+        me.id,
+        conversationId,
+        messageType,
+        "",
+        message && message.id
+      );
+    } catch (pushError) {
+      console.error(
+        "ARIF_CHAT_MEDIA_PUSH_ERROR:",
+        String(pushError.message || pushError).slice(0, 150)
+      );
+    }
 
-    const signedUrl = await arifChatSignedImage(path);
+    let signedUrl = null;
+    try {
+      signedUrl = await arifChatSignedImage(path);
+    } catch (signError) {
+      console.error(
+        "ARIF_CHAT_MEDIA_SIGN_URL_ERROR:",
+        String(signError.message || signError).slice(0, 150)
+      );
+    }
 
     return res.status(201).json({
       success: true,
@@ -4722,8 +4912,76 @@ app.post("/api/chat/calls/:id/history", async (req, res) => {
     }
 
     const existingRows = await existingResponse.json();
+    const mergeExistingCallHistory = async (row) => {
+      let oldMeta = {};
+      try {
+        oldMeta = typeof row.message_text === "string"
+          ? JSON.parse(row.message_text)
+          : (row.message_text || {});
+      } catch (_) {
+        oldMeta = {};
+      }
+
+      const priority = {
+        failed: 1,
+        cancelled: 2,
+        missed: 3,
+        rejected: 4,
+        busy: 4,
+        completed: 5
+      };
+
+      const oldStatus = String(oldMeta.status || "");
+      const finalStatus =
+        (priority[status] || 0) > (priority[oldStatus] || 0)
+          ? status
+          : (oldStatus || status);
+
+      const nextMeta = {
+        kind: "arif_call",
+        call_id: callId,
+        mode: oldMeta.mode === "video" || mode === "video" ? "video" : "audio",
+        status: finalStatus,
+        duration_seconds: Math.max(
+          Number(oldMeta.duration_seconds) || 0,
+          duration
+        )
+      };
+
+      const nextText = JSON.stringify(nextMeta);
+      if (String(row.message_text || "") === nextText) return row;
+
+      const updateQuery = new URLSearchParams({
+        id: "eq." + String(row.id)
+      });
+
+      const updateResponse = await fetch(
+        base + "/rest/v1/chat_messages?" + updateQuery,
+        {
+          method: "PATCH",
+          headers: {
+            apikey: key,
+            Authorization: "Bearer " + key,
+            "Content-Type": "application/json",
+            Prefer: "return=representation"
+          },
+          body: JSON.stringify({ message_text: nextText })
+        }
+      );
+
+      if (!updateResponse.ok) {
+        throw new Error("call_history_merge_failed");
+      }
+
+      const updatedRows = await updateResponse.json();
+      return Array.isArray(updatedRows) && updatedRows.length
+        ? updatedRows[0]
+        : { ...row, message_text: nextText };
+    };
+
     if (Array.isArray(existingRows) && existingRows.length) {
-      return res.json({ success: true, duplicate: true, message: existingRows[0] });
+      const mergedMessage = await mergeExistingCallHistory(existingRows[0]);
+      return res.json({ success: true, duplicate: true, message: mergedMessage });
     }
 
     const metadata = {
@@ -4765,7 +5023,8 @@ app.post("/api/chat/calls/:id/history", async (req, res) => {
         if (retryResponse.ok) {
           const retryRows = await retryResponse.json();
           if (Array.isArray(retryRows) && retryRows.length) {
-            return res.json({ success: true, duplicate: true, message: retryRows[0] });
+            const mergedMessage = await mergeExistingCallHistory(retryRows[0]);
+            return res.json({ success: true, duplicate: true, message: mergedMessage });
           }
         }
       }
