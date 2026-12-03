@@ -3016,6 +3016,52 @@ app.post("/api/chat/conversations/:id/media/complete", async (req, res) => {
 
     const disappearingSeconds = Number(conversation.disappearing_seconds || 0);
 
+    // HAMRAH_MEDIA_COMPLETE_IDEMPOTENCY_V1
+    const existingMediaQuery = new URLSearchParams({
+      select: "id,conversation_id,sender_id,message_type,created_at",
+      conversation_id: "eq." + conversationId,
+      sender_id: "eq." + String(me.id),
+      image_path: "eq." + path,
+      limit: "1"
+    });
+
+    const existingMediaResponse = await fetch(
+      base + "/rest/v1/chat_messages?" + existingMediaQuery,
+      {
+        headers: {
+          apikey: key,
+          Authorization: "Bearer " + key
+        }
+      }
+    );
+
+    if (!existingMediaResponse.ok) {
+      throw new Error("chat_media_idempotency_check_failed");
+    }
+
+    const existingMediaRows = await existingMediaResponse.json();
+    const existingMedia = Array.isArray(existingMediaRows)
+      ? existingMediaRows[0]
+      : null;
+
+    if (existingMedia) {
+      const existingSignedUrl = await arifChatSignedImage(path);
+
+      return res.status(200).json({
+        success: true,
+        message: {
+          id: existingMedia.id,
+          conversation_id: existingMedia.conversation_id,
+          sender_id: existingMedia.sender_id,
+          message_type: existingMedia.message_type,
+          image_url: existingMedia.message_type === "image" ? existingSignedUrl : null,
+          video_url: existingMedia.message_type === "video" ? existingSignedUrl : null,
+          audio_url: existingMedia.message_type === "audio" ? existingSignedUrl : null,
+          created_at: existingMedia.created_at
+        }
+      });
+    }
+
     const r = await fetch(base + "/rest/v1/chat_messages", {
       method: "POST",
       headers: {
@@ -5189,6 +5235,14 @@ require("./chat-stories")(app, {
   marketSession,
   marketUser,
   arifChatIsBlocked
+});
+
+/* MARKET_STORES_MODULE_V1 */
+require("./market-stores")(app, {
+  marketConfig,
+  marketSession,
+  marketUser,
+  adminAuth
 });
 
 const PORT = process.env.PORT || 10000;
