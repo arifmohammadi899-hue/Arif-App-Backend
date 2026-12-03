@@ -1800,6 +1800,128 @@ function arifChatOtherUserId(conversation, userId) {
   return null;
 }
 
+
+app.get("/api/chat/users/:id/profile", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+
+  const session = marketSession(req);
+  if (!session) {
+    return res.status(401).json({
+      success: false,
+      message: "ابتدا وارد حساب شوید"
+    });
+  }
+
+  const targetId = Number(req.params.id);
+  if (!Number.isSafeInteger(targetId) || targetId <= 0) {
+    return res.status(400).json({
+      success: false,
+      message: "شناسه کاربر معتبر نیست"
+    });
+  }
+
+  try {
+    const { base, key } = marketConfig();
+    const me = await marketUser(session.email);
+
+    if (!me) {
+      return res.status(404).json({
+        success: false,
+        message: "حساب کاربری پیدا نشد"
+      });
+    }
+
+    const myId = Number(me.id);
+
+    if (targetId === myId) {
+      return res.status(400).json({
+        success: false,
+        message: "شناسه مخاطب معتبر نیست"
+      });
+    }
+
+    const cq = new URLSearchParams({
+      select: "id,user_one_id,user_two_id",
+      or: "(and(user_one_id.eq." + myId +
+          ",user_two_id.eq." + targetId +
+          "),and(user_one_id.eq." + targetId +
+          ",user_two_id.eq." + myId + "))",
+      limit: "1"
+    });
+
+    const cr = await fetch(
+      base + "/rest/v1/chat_conversations?" + cq,
+      {
+        headers: {
+          apikey: key,
+          Authorization: "Bearer " + key
+        }
+      }
+    );
+
+    if (!cr.ok) throw new Error("profile_conversation_check_failed");
+
+    const conversations = await cr.json();
+
+    if (!Array.isArray(conversations) || !conversations.length) {
+      return res.status(403).json({
+        success: false,
+        message: "دسترسی به پروفایل این مخاطب مجاز نیست"
+      });
+    }
+
+    const uq = new URLSearchParams({
+      select: "id,first_name,surname,username,profile_photo_path",
+      id: "eq." + targetId,
+      limit: "1"
+    });
+
+    const ur = await fetch(
+      base + "/rest/v1/app_users?" + uq,
+      {
+        headers: {
+          apikey: key,
+          Authorization: "Bearer " + key
+        }
+      }
+    );
+
+    if (!ur.ok) throw new Error("profile_user_read_failed");
+
+    const users = await ur.json();
+    const user = Array.isArray(users) ? users[0] : null;
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: "پروفایل مخاطب پیدا نشد"
+      });
+    }
+
+    const photoUrl = await createChatProfilePhotoUrl(
+      base, key, user.profile_photo_path
+    );
+
+    return res.json({
+      success: true,
+      profile: {
+        id: user.id,
+        profile_photo_url: photoUrl
+      }
+    });
+  } catch (e) {
+    console.error(
+      "ARIF_CHAT_USER_PROFILE_ERROR:",
+      String(e.message || e).slice(0, 150)
+    );
+
+    return res.status(503).json({
+      success: false,
+      message: "دریافت تصویر پروفایل ناموفق بود"
+    });
+  }
+});
+
 async function arifChatIsBlocked(conversation, userId) {
   const { base, key } = marketConfig();
   const otherId = arifChatOtherUserId(conversation, userId);
