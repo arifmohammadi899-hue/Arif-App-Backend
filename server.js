@@ -721,6 +721,13 @@ ${ordersLoadError ? `<p>${escapeHtml(ordersLoadError)}</p>` : ""}
 <tr><th>شماره</th><th>محصول</th><th>قیمت</th><th>Player ID</th><th>پیگیری</th><th>وضعیت</th><th>تاریخ</th></tr>
 ${rows}
 </table>
+
+<h2>مدیریت درخواست‌های فروشگاه</h2>
+<p>درخواست‌های ثبت‌شده برای بررسی و تأیید فروشگاه‌ها</p>
+<button type="button" id="market-store-load">بارگذاری درخواست‌ها</button>
+<p id="market-store-status" role="status" aria-live="polite"></p>
+<div id="market-store-list"></div>
+
 <h2>مشاهده پیام‌های کاربران</h2>
 <p>این بخش فقط برای مدیر واردشده قابل دسترسی است.</p>
 <button type="button" id="admin-chat-load">بارگذاری گفت‌وگوها</button>
@@ -944,6 +951,193 @@ document.getElementById("admin-chat-load").addEventListener("click", async funct
     adminChatStatus.textContent = e.message || "خطا در دریافت گفت‌وگوها";
   }
 });
+
+
+/* HAMRAH_MARKET_STORE_ADMIN_UI_V1 */
+(function () {
+  const loadButton = document.getElementById("market-store-load");
+  const statusBox = document.getElementById("market-store-status");
+  const list = document.getElementById("market-store-list");
+
+  if (!loadButton || !statusBox || !list) return;
+
+  function makeText(tag, value) {
+    const el = document.createElement(tag);
+    el.textContent = String(value || "");
+    return el;
+  }
+
+  async function loadStores() {
+    loadButton.disabled = true;
+    statusBox.textContent = "در حال دریافت درخواست‌ها...";
+    list.replaceChildren();
+
+    try {
+      const response = await fetch(
+        "/admin/api/market-stores/pending",
+        { credentials: "same-origin", cache: "no-store" }
+      );
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.message || "دریافت درخواست‌ها ناموفق بود");
+      }
+
+      if (!data.stores.length) {
+        statusBox.textContent = "درخواست در انتظار بررسی وجود ندارد.";
+        return;
+      }
+
+      data.stores.forEach(function (store) {
+        const card = document.createElement("section");
+        card.style.cssText =
+          "background:#fff;border:1px solid #ccc;border-radius:10px;padding:14px;margin:12px 0";
+
+        card.appendChild(makeText("h3", store.store_name));
+        card.appendChild(makeText("p", "شماره تماس: " + store.phone));
+        card.appendChild(makeText("p", "شهر: " + store.city));
+        card.appendChild(makeText("p", "توضیحات: " + store.description));
+        card.appendChild(makeText("small", "شناسه درخواست: " + store.id));
+
+        const docsTitle = makeText("h4", "مدارک فروشگاه");
+        card.appendChild(docsTitle);
+
+        if (!store.documents || !store.documents.length) {
+          card.appendChild(makeText("p", "مدرکی ثبت نشده است."));
+        } else {
+          store.documents.forEach(function (doc, index) {
+            const row = document.createElement("div");
+            row.style.cssText = "padding:7px;border-top:1px solid #ddd";
+
+            const typeNames = {
+              identity: "مدرک هویتی",
+              business_license: "جواز کسب",
+              registration: "مدرک ثبت",
+              other: "مدرک دیگر"
+            };
+
+            row.appendChild(makeText(
+              "span",
+              (typeNames[doc.document_type] || "مدرک") +
+              " — " + doc.mime_type +
+              " — " + Math.ceil(Number(doc.file_size || 0) / 1024) + " KB "
+            ));
+
+            const view = document.createElement("button");
+            view.type = "button";
+            view.textContent = "دریافت لینک مشاهده مدرک";
+            view.addEventListener("click", async function () {
+              view.disabled = true;
+              try {
+                const r = await fetch(
+                  "/admin/api/market-stores/" +
+                  encodeURIComponent(store.id) +
+                  "/documents/" + encodeURIComponent(doc.id),
+                  { credentials: "same-origin", cache: "no-store" }
+                );
+                const result = await r.json();
+                if (!r.ok || !result.success || !result.document.url) {
+                  throw new Error(result.message || "دریافت لینک مدرک ناموفق بود");
+                }
+
+                const link = document.createElement("a");
+                link.href = result.document.url;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                link.textContent = "باز کردن مدرک " + (index + 1);
+                link.style.margin = "8px";
+                row.appendChild(link);
+              } catch (e) {
+                statusBox.textContent = e.message || "خطا در مشاهده مدرک";
+              } finally {
+                view.disabled = false;
+              }
+            });
+            row.appendChild(view);
+            card.appendChild(row);
+          });
+        }
+
+        const actions = document.createElement("div");
+        actions.style.marginTop = "12px";
+
+        async function review(status) {
+          let reason = "";
+          if (status === "rejected") {
+            reason = prompt("دلیل رد درخواست را بنویسید:") || "";
+            if (!reason.trim()) {
+              statusBox.textContent = "برای رد درخواست، نوشتن دلیل الزامی است.";
+              return;
+            }
+          } else if (!confirm("آیا از تأیید این فروشگاه مطمئن هستید؟")) {
+            return;
+          }
+
+          approve.disabled = true;
+          reject.disabled = true;
+          statusBox.textContent = "در حال ثبت تصمیم مدیر...";
+
+          try {
+            const r = await fetch(
+              "/admin/api/market-stores/" +
+              encodeURIComponent(store.id) + "/review",
+              {
+                method: "PATCH",
+                credentials: "same-origin",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  status: status,
+                  rejection_reason: reason
+                })
+              }
+            );
+            const result = await r.json();
+            if (!r.ok || !result.success) {
+              throw new Error(result.message || "ثبت تصمیم ناموفق بود");
+            }
+            statusBox.textContent =
+              status === "approved" ? "فروشگاه تأیید شد." : "درخواست رد شد.";
+            await loadStores();
+          } catch (e) {
+            statusBox.textContent = e.message || "خطا در بررسی درخواست";
+            approve.disabled = false;
+            reject.disabled = false;
+          }
+        }
+
+        const approve = document.createElement("button");
+        approve.type = "button";
+        approve.textContent = "تأیید فروشگاه";
+        approve.addEventListener("click", function () {
+          review("approved");
+        });
+
+        const reject = document.createElement("button");
+        reject.type = "button";
+        reject.textContent = "رد درخواست";
+        reject.addEventListener("click", function () {
+          review("rejected");
+        });
+
+        actions.appendChild(approve);
+        actions.appendChild(reject);
+        card.appendChild(actions);
+        list.appendChild(card);
+      });
+
+      statusBox.textContent =
+        "تعداد درخواست‌های در انتظار بررسی: " + data.stores.length;
+    } catch (e) {
+      statusBox.textContent = e.message || "خطا در دریافت درخواست‌ها";
+    } finally {
+      loadButton.disabled = false;
+    }
+  }
+
+  loadButton.addEventListener("click", loadStores);
+  loadStores();
+})();
+/* END HAMRAH_MARKET_STORE_ADMIN_UI_V1 */
 
 </script>
 </body>
