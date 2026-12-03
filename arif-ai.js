@@ -8,6 +8,8 @@ module.exports = function installArifAI(app, { marketSession, marketConfig }) {
     res.set("Cache-Control", "no-store");
 
     try {
+      const aiRequestStartedAt = Date.now();
+
       // بررسی نشست کاربر
       const session = marketSession(req);
       if (!session || !session.email) {
@@ -70,6 +72,7 @@ module.exports = function installArifAI(app, { marketSession, marketConfig }) {
       }
 
       // بررسی تأیید شماره تلفن در دیتابیس
+      const accountCheckStartedAt = Date.now();
       const { base, key } = marketConfig();
       const q = new URLSearchParams({
         select: "id,email,phone_verified",
@@ -94,6 +97,10 @@ module.exports = function installArifAI(app, { marketSession, marketConfig }) {
 
       const users = await userResponse.json();
       const user = Array.isArray(users) ? users[0] : null;
+      console.log("ARIF_AI_TIMING", JSON.stringify({
+        stage: "account_check",
+        ms: Date.now() - accountCheckStartedAt
+      }));
 
       if (!user || user.phone_verified !== true) {
         return res.status(403).json({
@@ -236,6 +243,7 @@ module.exports = function installArifAI(app, { marketSession, marketConfig }) {
         });
       }
 
+      const geminiStartedAt = Date.now();
       const aiResponse = await fetch(
         "https://generativelanguage.googleapis.com/v1beta/models/" +
           (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite") +
@@ -262,6 +270,11 @@ module.exports = function installArifAI(app, { marketSession, marketConfig }) {
       );
 
       const data = await aiResponse.json().catch(() => ({}));
+      console.log("ARIF_AI_TIMING", JSON.stringify({
+        stage: "gemini_text",
+        ms: Date.now() - geminiStartedAt,
+        totalMs: Date.now() - aiRequestStartedAt
+      }));
 
       if (!aiResponse.ok) {
         const apiError = data.error || {};
