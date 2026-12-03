@@ -146,6 +146,96 @@ module.exports = function installArifAI(app, { marketSession, marketConfig }) {
         geminiContents[geminiContents.length - 1].parts.push(imagePart);
       }
 
+      // HAMRAH AI IMAGE GENERATION
+      const wantsImage =
+        /(?:عکس|تصویر|پوستر|لوگو|نقاشی|طرح).{0,100}(?:بساز|بسازش|ایجاد کن|طراحی کن|تولید کن|رسم کن)|(?:بساز|بسازش|ایجاد کن|طراحی کن|تولید کن|رسم کن).{0,100}(?:عکس|تصویر|پوستر|لوگو|نقاشی|طرح)|\b(?:generate|create|draw|design)\b.{0,80}\b(?:an?\s+)?(?:image|picture|photo|poster|logo|illustration|drawing|cat|dog|bird|animal|house|car|tree|person|landscape)\b|\b(?:draw|paint)\b/i.test(message);
+
+      if (wantsImage) {
+        const imageInput = [{ type: "text", text: message }];
+        if (imagePart) {
+          imageInput.push({
+            type: "image",
+            data: imagePayload.data,
+            mime_type: imagePart.inlineData.mimeType
+          });
+        }
+
+        const imageResponse = await fetch(
+          "https://generativelanguage.googleapis.com/v1beta/interactions",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey
+            },
+            body: JSON.stringify({
+              model: process.env.GEMINI_IMAGE_MODEL || "gemini-3.1-flash-image",
+              input: imageInput,
+              response_format: [
+                { type: "text" },
+                {
+                  type: "image",
+                  mime_type: "image/jpeg",
+                  aspect_ratio: "1:1",
+                  image_size: "1K"
+                }
+              ]
+            }),
+            signal: AbortSignal.timeout(120000)
+          }
+        );
+
+        const imageResult = await imageResponse.json().catch(() => ({}));
+
+        if (!imageResponse.ok) {
+          console.error("ARIF_AI_IMAGE_ERROR:", JSON.stringify({
+            status: imageResponse.status,
+            message: String(imageResult.error?.message || "").slice(0, 400)
+          }));
+          return res.status(502).json({
+            success: false,
+            message: "ساخت تصویر ناموفق بود. تنظیمات یا دسترسی مدل تصویر را بررسی کنید."
+          });
+        }
+
+        let generatedImage = null;
+        let generatedText = "";
+
+        for (const step of imageResult.steps || []) {
+          if (step.type !== "model_output") continue;
+          for (const part of step.content || []) {
+            if (part.type === "text" && part.text) {
+              generatedText += part.text + "\n";
+            } else if (part.type === "image" && part.data) {
+              generatedImage = {
+                mimeType: part.mime_type || "image/jpeg",
+                data: part.data
+              };
+            }
+          }
+        }
+
+        if (!generatedImage && imageResult.output_image?.data) {
+          generatedImage = {
+            mimeType: imageResult.output_image.mime_type || "image/jpeg",
+            data: imageResult.output_image.data
+          };
+        }
+
+        if (!generatedImage) {
+          return res.status(502).json({
+            success: false,
+            message: "مدل پاسخ داد، اما تصویر تولیدشده دریافت نشد."
+          });
+        }
+
+        return res.json({
+          success: true,
+          answer: generatedText.trim() || "تصویر آماده شد.",
+          image: generatedImage
+        });
+      }
+
       const aiResponse = await fetch(
         "https://generativelanguage.googleapis.com/v1beta/models/" +
           (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite") +
