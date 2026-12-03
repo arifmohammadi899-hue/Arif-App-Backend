@@ -18,11 +18,46 @@ module.exports = function installArifAI(app, { marketSession, marketConfig }) {
       }
 
       const message = String(req.body?.message || "").trim();
+      const imagePayload = req.body?.image || null;
+      let imagePart = null;
 
-      if (!message || message.length > 4000) {
+      if (message.length > 4000) {
         return res.status(400).json({
           success: false,
-          message: "پیام باید بین ۱ تا ۴۰۰۰ نویسه باشد"
+          message: "متن پیام نباید بیشتر از ۴۰۰۰ نویسه باشد"
+        });
+      }
+
+      if (imagePayload) {
+        const allowedImageTypes = ["image/jpeg", "image/png", "image/webp"];
+        const mimeType = String(imagePayload.mimeType || "").toLowerCase();
+        const imageData = String(imagePayload.data || "");
+
+        if (!allowedImageTypes.includes(mimeType) ||
+            !imageData || imageData.length > 11200000 ||
+            !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(imageData)) {
+          return res.status(400).json({
+            success: false,
+            message: "فرمت عکس نامعتبر است؛ JPG، PNG یا WEBP بفرستید"
+          });
+        }
+
+        const imageBuffer = Buffer.from(imageData, "base64");
+        if (!imageBuffer.length || imageBuffer.length > 8 * 1024 * 1024 ||
+            imageBuffer.toString("base64") !== imageData) {
+          return res.status(400).json({
+            success: false,
+            message: "حجم عکس باید حداکثر ۸ مگابایت باشد"
+          });
+        }
+
+        imagePart = { inlineData: { mimeType, data: imageData } };
+      }
+
+      if (!message && !imagePart) {
+        return res.status(400).json({
+          success: false,
+          message: "متن یا عکس برای ارسال انتخاب کنید"
         });
       }
 
@@ -100,12 +135,16 @@ module.exports = function installArifAI(app, { marketSession, marketConfig }) {
         content: item.content.trim()
       }));
 
-      input.push({ role: "user", content: message });
+      input.push({ role: "user", content: message || "لطفاً این عکس را بررسی کن." });
 
       const geminiContents = input.map(item => ({
         role: item.role === "assistant" ? "model" : "user",
         parts: [{ text: item.content }]
       }));
+
+      if (imagePart) {
+        geminiContents[geminiContents.length - 1].parts.push(imagePart);
+      }
 
       const aiResponse = await fetch(
         "https://generativelanguage.googleapis.com/v1beta/models/" +
