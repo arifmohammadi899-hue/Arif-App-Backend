@@ -571,7 +571,7 @@ app.get("/admin", async (req, res) => {
     } else {
       const response = await fetch(
         supabaseUrl.replace(/\/$/, "") +
-          "/rest/v1/app_users?select=email,balance,created_at&order=created_at.desc&limit=500",
+          "/rest/v1/app_users?select=id,email,phone,first_name,surname,username,balance,created_at&order=created_at.desc&limit=500",
         { headers: { apikey: supabaseKey, Authorization: "Bearer " + supabaseKey } }
       );
       if (!response.ok) {
@@ -584,9 +584,13 @@ app.get("/admin", async (req, res) => {
     usersLoadError = "اتصال به پایگاه داده برقرار نشد";
   }
 
-  const userRows = appUsers.map(user => `
+  const userRows = appUsers.map(user => {
+    const fullName = [user.first_name, user.surname].filter(Boolean).join(" ").trim()
+      || String(user.username || "نام ثبت نشده");
+    const phone = String(user.phone || "شماره ثبت نشده");
+    return `
     <tr>
-      <td>${escapeHtml(user.email)}</td>
+      <td><strong>${escapeHtml(fullName)}</strong><br><small>${escapeHtml(phone)}</small></td>
       <td class="user-balance">${escapeHtml(Number(user.balance || 0).toLocaleString("fa-IR"))} تومان</td>
       <td>${escapeHtml(user.created_at || "")}</td>
       <td>
@@ -601,7 +605,8 @@ app.get("/admin", async (req, res) => {
         </form>
       </td>
     </tr>
-  `).join("");
+  `;
+  }).join("");
 
   let orders = [];
   let ordersLoadError = "";
@@ -694,6 +699,19 @@ th{background:#222;color:white}
 input,select,button{padding:7px;margin:3px}
 button{cursor:pointer}
 .balance-result{display:block}
+[hidden]{display:none!important}
+#admin-chat-list>div{background:#fff;border:1px solid #ddd;border-radius:12px;padding:14px;margin:10px 0}
+#admin-chat-list button,#admin-chat-back{border:0;border-radius:8px;padding:10px 16px;background:#168b70;color:#fff}
+#admin-chat-detail{position:fixed;inset:0;z-index:9999;overflow-y:auto;background:#f3f5f6;padding:18px;box-sizing:border-box}
+#admin-chat-detail h3{margin:18px 0}
+#admin-chat-messages{max-width:900px;margin:16px auto;padding-bottom:30px}
+.admin-chat-message{max-width:78%;padding:11px 14px;margin:10px 0;border-radius:14px;box-shadow:0 1px 2px #0001;overflow-wrap:anywhere}
+.admin-chat-message.outgoing{margin-right:auto;background:#d9fdd3;border-bottom-right-radius:4px}
+.admin-chat-message.incoming{margin-left:auto;background:#fff;border-bottom-left-radius:4px}
+.admin-chat-message small{display:block;color:#52605b;font-size:12px;margin-bottom:7px}
+.admin-chat-message time{display:block;color:#68736f;font-size:11px;text-align:left;margin-top:8px}
+.admin-chat-message img{display:block;max-width:100%;max-height:420px;object-fit:contain;border-radius:9px;margin-top:8px}
+@media(max-width:600px){#admin-chat-detail{padding:12px}.admin-chat-message{max-width:90%}}
 </style>
 </head>
 <body>
@@ -702,7 +720,7 @@ button{cursor:pointer}
 <p>تعداد کاربران ثبت‌شده: ${appUsers.length}</p>
 ${usersLoadError ? `<p>${escapeHtml(usersLoadError)}</p>` : ""}
 <table>
-<tr><th>ایمیل کاربر</th><th>موجودی حساب</th><th>تاریخ ثبت‌نام</th><th>مدیریت موجودی</th></tr>
+<tr><th>نام و شماره تلفن</th><th>موجودی حساب</th><th>تاریخ ثبت‌نام</th><th>مدیریت موجودی</th></tr>
 ${userRows}
 </table>
 
@@ -728,13 +746,18 @@ ${rows}
 <p id="market-store-status" role="status" aria-live="polite"></p>
 <div id="market-store-list"></div>
 
-<h2>مشاهده پیام‌های کاربران</h2>
+<h2>گفت‌وگوهای کاربران</h2>
 <p>این بخش فقط برای مدیر واردشده قابل دسترسی است.</p>
-<button type="button" id="admin-chat-load">بارگذاری گفت‌وگوها</button>
-<p id="admin-chat-status" role="status"></p>
-<div id="admin-chat-list"></div>
-<h3>پیام‌های گفت‌وگوی انتخاب‌شده</h3>
-<div id="admin-chat-messages"></div>
+<p id="admin-chat-status" role="status" aria-live="polite"></p>
+<div id="admin-chat-list-view">
+  <button type="button" id="admin-chat-load">بارگذاری گفت‌وگوها</button>
+  <div id="admin-chat-list"></div>
+</div>
+<section id="admin-chat-detail" hidden>
+  <button type="button" id="admin-chat-back">← بازگشت به گفت‌وگوها</button>
+  <h3 id="admin-chat-detail-title">پیام‌های گفت‌وگو</h3>
+  <div id="admin-chat-messages"></div>
+</section>
 
 <h2>سفارش‌ها</h2>
 <p>تعداد سفارش‌ها: ${orders.length}</p>
@@ -856,12 +879,31 @@ document.querySelectorAll(".balance-form").forEach(form => {
 const adminChatStatus = document.getElementById("admin-chat-status");
 const adminChatList = document.getElementById("admin-chat-list");
 const adminChatMessages = document.getElementById("admin-chat-messages");
+const adminChatListView = document.getElementById("admin-chat-list-view");
+const adminChatDetail = document.getElementById("admin-chat-detail");
+const adminChatDetailTitle = document.getElementById("admin-chat-detail-title");
 
 function adminChatText(tag, value) {
   const el = document.createElement(tag);
   el.textContent = value == null ? "" : String(value);
   return el;
 }
+
+function adminChatDate(value) {
+  if (!value) return "زمان نامشخص";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat("fa-IR", {
+    dateStyle: "medium",
+    timeStyle: "short"
+  }).format(date);
+}
+
+document.getElementById("admin-chat-back").addEventListener("click", function () {
+  adminChatDetail.hidden = true;
+  adminChatListView.hidden = false;
+  adminChatStatus.textContent = "فهرست گفت‌وگوها";
+});
 
 document.getElementById("admin-chat-load").addEventListener("click", async function () {
   adminChatStatus.textContent = "در حال دریافت گفت‌وگوها...";
@@ -885,22 +927,29 @@ document.getElementById("admin-chat-load").addEventListener("click", async funct
 
     body.conversations.forEach(function (c) {
       const box = document.createElement("div");
-      box.style.cssText = "border:1px solid #777;padding:10px;margin:8px 0";
-      box.appendChild(adminChatText("p",
-        "گفت‌وگو #" + c.id + " — " +
-        (c.user_one_email || ("کاربر " + c.user_one_id)) + " ↔ " +
-        (c.user_two_email || ("کاربر " + c.user_two_id))
-      ));
+      const first = (c.user_one_name || ("کاربر " + c.user_one_id))
+        + " — " + (c.user_one_phone || "شماره ثبت نشده");
+      const second = (c.user_two_name || ("کاربر " + c.user_two_id))
+        + " — " + (c.user_two_phone || "شماره ثبت نشده");
+
+      box.appendChild(adminChatText("strong", "گفت‌وگو #" + c.id));
+      box.appendChild(adminChatText("p", first + " ↔ " + second));
       box.appendChild(adminChatText("small",
-        "آخرین فعالیت: " + (c.last_message_at || c.created_at || "نامشخص")
+        "آخرین فعالیت: " + adminChatDate(c.last_message_at || c.created_at)
       ));
 
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = "نمایش پیام‌ها";
       button.addEventListener("click", async function () {
+        adminChatListView.hidden = true;
+        adminChatDetail.hidden = false;
         adminChatMessages.replaceChildren();
+        adminChatDetailTitle.textContent = "گفت‌وگو #" + c.id
+          + " | " + (c.user_one_name || "کاربر")
+          + " و " + (c.user_two_name || "کاربر");
         adminChatStatus.textContent = "در حال دریافت پیام‌ها...";
+
         try {
           const r = await fetch(
             "/admin/api/chat/conversations/" + encodeURIComponent(c.id) + "/messages",
@@ -912,30 +961,46 @@ document.getElementById("admin-chat-load").addEventListener("click", async funct
           }
 
           if (!data.messages.length) {
-            adminChatStatus.textContent = "این گفت‌وگو پیامی ندارد.";
+            adminChatMessages.appendChild(adminChatText("p", "این گفت‌وگو پیامی ندارد."));
+            adminChatStatus.textContent = "پیامی برای نمایش وجود ندارد.";
             return;
           }
 
           data.messages.forEach(function (m) {
-            const item = document.createElement("div");
-            item.style.cssText = "border-bottom:1px solid #aaa;padding:8px;margin:4px 0";
-            item.appendChild(adminChatText("p",
-              (m.sender_email || ("کاربر " + m.sender_id)) + " — " +
-              (m.created_at || "") + " — " + (m.message_type || "text")
+            const item = document.createElement("article");
+            const outgoing = String(m.sender_id) === String(c.user_one_id);
+            item.className = "admin-chat-message " + (outgoing ? "outgoing" : "incoming");
+
+            const sender = (m.sender_name || ("کاربر " + m.sender_id))
+              + (m.sender_phone ? " — " + m.sender_phone : "");
+            item.appendChild(adminChatText("small",
+              sender + " | " + (m.message_type || "text")
             ));
-            if (m.message_text) item.appendChild(adminChatText("p", m.message_text));
+
+            if (m.message_text) {
+              item.appendChild(adminChatText("div", m.message_text));
+            }
 
             if (m.image_url) {
+              const img = document.createElement("img");
+              img.src = m.image_url;
+              img.alt = "تصویر ارسال‌شده در گفت‌وگو";
+              img.loading = "lazy";
+              item.appendChild(img);
+
               const link = document.createElement("a");
               link.href = m.image_url;
               link.target = "_blank";
               link.rel = "noopener noreferrer";
-              link.textContent = "مشاهده تصویر خصوصی";
+              link.textContent = "باز کردن تصویر";
               item.appendChild(link);
             }
+
+            item.appendChild(adminChatText("time", adminChatDate(m.created_at)));
             adminChatMessages.appendChild(item);
           });
-          adminChatStatus.textContent = "پیام‌ها بارگذاری شدند.";
+
+          adminChatStatus.textContent = "تعداد پیام‌های نمایش‌داده‌شده: " + data.messages.length;
         } catch (e) {
           adminChatStatus.textContent = e.message || "خطا در دریافت پیام‌ها";
         }
@@ -4108,7 +4173,7 @@ app.get("/admin/api/chat/conversations", async (req, res) => {
     let users = [];
     if (ids.length) {
       const uq = new URLSearchParams({
-        select: "id,email",
+        select: "id,phone,first_name,surname,username",
         id: "in.(" + ids.join(",") + ")"
       });
       const ur = await fetch(base + "/rest/v1/app_users?" + uq, {
@@ -4118,20 +4183,29 @@ app.get("/admin/api/chat/conversations", async (req, res) => {
       users = await ur.json();
     }
 
-    const emailById = new Map((Array.isArray(users) ? users : [])
-      .map(u => [String(u.id), String(u.email || "")]));
+    const userById = new Map((Array.isArray(users) ? users : []).map(u => {
+      const name = [u.first_name, u.surname].filter(Boolean).join(" ").trim()
+        || String(u.username || ("کاربر " + u.id));
+      return [String(u.id), { name, phone: String(u.phone || "") }];
+    }));
 
     return res.json({
       success: true,
-      conversations: rows.map(c => ({
-        id: c.id,
-        user_one_id: c.user_one_id,
-        user_two_id: c.user_two_id,
-        user_one_email: emailById.get(String(c.user_one_id)) || "",
-        user_two_email: emailById.get(String(c.user_two_id)) || "",
-        created_at: c.created_at,
-        last_message_at: c.last_message_at
-      }))
+      conversations: rows.map(c => {
+        const one = userById.get(String(c.user_one_id)) || {};
+        const two = userById.get(String(c.user_two_id)) || {};
+        return {
+          id: c.id,
+          user_one_id: c.user_one_id,
+          user_two_id: c.user_two_id,
+          user_one_name: one.name || ("کاربر " + c.user_one_id),
+          user_one_phone: one.phone || "",
+          user_two_name: two.name || ("کاربر " + c.user_two_id),
+          user_two_phone: two.phone || "",
+          created_at: c.created_at,
+          last_message_at: c.last_message_at
+        };
+      })
     });
   } catch (e) {
     console.error("ADMIN_CHAT_LIST_ERROR:", String(e.message || e).slice(0, 120));
@@ -4181,14 +4255,17 @@ app.get("/admin/api/chat/conversations/:id/messages", async (req, res) => {
 
     const messages = await mr.json();
     const rows = Array.isArray(messages) ? messages : [];
-    const senderIds = [...new Set(rows.map(m => String(m.sender_id))
-      .filter(x => /^[0-9]+$/.test(x)))];
+    const participantIds = [...new Set([
+      String(conversations[0].user_one_id),
+      String(conversations[0].user_two_id),
+      ...rows.map(m => String(m.sender_id))
+    ].filter(x => /^[0-9]+$/.test(x)))];
 
     let users = [];
-    if (senderIds.length) {
+    if (participantIds.length) {
       const uq = new URLSearchParams({
-        select: "id,email",
-        id: "in.(" + senderIds.join(",") + ")"
+        select: "id,phone,first_name,surname,username",
+        id: "in.(" + participantIds.join(",") + ")"
       });
       const ur = await fetch(base + "/rest/v1/app_users?" + uq, {
         headers: { apikey: key, Authorization: "Bearer " + key }
@@ -4197,19 +4274,26 @@ app.get("/admin/api/chat/conversations/:id/messages", async (req, res) => {
       users = await ur.json();
     }
 
-    const emailById = new Map((Array.isArray(users) ? users : [])
-      .map(u => [String(u.id), String(u.email || "")]));
+    const userById = new Map((Array.isArray(users) ? users : []).map(u => {
+      const name = [u.first_name, u.surname].filter(Boolean).join(" ").trim()
+        || String(u.username || ("کاربر " + u.id));
+      return [String(u.id), { name, phone: String(u.phone || "") }];
+    }));
 
-    const result = await Promise.all(rows.map(async m => ({
-      id: m.id,
-      sender_id: m.sender_id,
-      sender_email: emailById.get(String(m.sender_id)) || "",
-      message_type: m.message_type,
-      message_text: m.message_text,
-      image_url: m.message_type === "image"
-        ? await arifChatSignedImage(m.image_path) : null,
-      created_at: m.created_at
-    })));
+    const result = await Promise.all(rows.map(async m => {
+      const sender = userById.get(String(m.sender_id)) || {};
+      return {
+        id: m.id,
+        sender_id: m.sender_id,
+        sender_name: sender.name || ("کاربر " + m.sender_id),
+        sender_phone: sender.phone || "",
+        message_type: m.message_type,
+        message_text: m.message_text,
+        image_url: m.message_type === "image"
+          ? await arifChatSignedImage(m.image_path) : null,
+        created_at: m.created_at
+      };
+    }));
 
     return res.json({ success: true, messages: result });
   } catch (e) {
