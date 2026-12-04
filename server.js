@@ -571,7 +571,7 @@ app.get("/admin", async (req, res) => {
     } else {
       const response = await fetch(
         supabaseUrl.replace(/\/$/, "") +
-          "/rest/v1/app_users?select=id,email,phone,first_name,surname,username,balance,created_at&order=created_at.desc&limit=500",
+          "/rest/v1/app_users?select=id,phone,first_name,surname,username,created_at&order=created_at.desc&limit=500",
         { headers: { apikey: supabaseKey, Authorization: "Bearer " + supabaseKey } }
       );
       if (!response.ok) {
@@ -591,19 +591,7 @@ app.get("/admin", async (req, res) => {
     return `
     <tr>
       <td><strong>${escapeHtml(fullName)}</strong><br><small>${escapeHtml(phone)}</small></td>
-      <td class="user-balance">${escapeHtml(Number(user.balance || 0).toLocaleString("fa-IR"))} تومان</td>
       <td>${escapeHtml(user.created_at || "")}</td>
-      <td>
-        <form class="balance-form" data-email="${escapeHtml(user.email)}">
-          <input name="amount" type="number" min="1" max="100000000" step="1" required placeholder="مبلغ به تومان" style="width:120px">
-          <select name="operation">
-            <option value="add">افزایش</option>
-            <option value="subtract">کاهش</option>
-          </select>
-          <button type="submit">ثبت</button>
-          <small class="balance-result" aria-live="polite"></small>
-        </form>
-      </td>
     </tr>
   `;
   }).join("");
@@ -716,11 +704,11 @@ button{cursor:pointer}
 </head>
 <body>
 <h1>پنل مدیریت Arif App</h1>
-<h2>کاربران و موجودی حساب</h2>
+<h2>کاربران</h2>
 <p>تعداد کاربران ثبت‌شده: ${appUsers.length}</p>
 ${usersLoadError ? `<p>${escapeHtml(usersLoadError)}</p>` : ""}
 <table>
-<tr><th>نام و شماره تلفن</th><th>موجودی حساب</th><th>تاریخ ثبت‌نام</th><th>مدیریت موجودی</th></tr>
+<tr><th>نام و شماره تلفن</th><th>تاریخ ثبت‌نام</th></tr>
 ${userRows}
 </table>
 
@@ -758,6 +746,12 @@ ${rows}
   <h3 id="admin-chat-detail-title">پیام‌های گفت‌وگو</h3>
   <div id="admin-chat-messages"></div>
 </section>
+
+<h2>گزارش‌های کاربران</h2>
+<p>گزارش‌های ثبت‌شده توسط کاربران برای بررسی مدیر</p>
+<button type="button" id="admin-reports-load">بارگذاری گزارش‌ها</button>
+<p id="admin-reports-status" role="status" aria-live="polite"></p>
+<div id="admin-reports-list"></div>
 
 <h2>سفارش‌ها</h2>
 <p>تعداد سفارش‌ها: ${orders.length}</p>
@@ -905,6 +899,8 @@ document.getElementById("admin-chat-back").addEventListener("click", function ()
   adminChatStatus.textContent = "فهرست گفت‌وگوها";
 });
 
+let adminRequestedConversationId = "";
+
 document.getElementById("admin-chat-load").addEventListener("click", async function () {
   adminChatStatus.textContent = "در حال دریافت گفت‌وگوها...";
   adminChatList.replaceChildren();
@@ -924,6 +920,8 @@ document.getElementById("admin-chat-load").addEventListener("click", async funct
       adminChatStatus.textContent = "گفت‌وگویی پیدا نشد.";
       return;
     }
+
+    let requestedConversationButton = null;
 
     body.conversations.forEach(function (c) {
       const box = document.createElement("div");
@@ -1008,14 +1006,153 @@ document.getElementById("admin-chat-load").addEventListener("click", async funct
 
       box.appendChild(button);
       adminChatList.appendChild(box);
+
+      if (
+        adminRequestedConversationId &&
+        String(c.id) === adminRequestedConversationId
+      ) {
+        requestedConversationButton = button;
+      }
     });
 
     adminChatStatus.textContent =
       "تعداد گفت‌وگوهای بارگذاری‌شده: " + body.conversations.length;
+
+    if (adminRequestedConversationId) {
+      const requestedId = adminRequestedConversationId;
+      adminRequestedConversationId = "";
+
+      if (requestedConversationButton) {
+        requestedConversationButton.click();
+      } else {
+        adminChatStatus.textContent =
+          "گفت‌وگوی شماره " + requestedId + " پیدا نشد.";
+      }
+    }
   } catch (e) {
     adminChatStatus.textContent = e.message || "خطا در دریافت گفت‌وگوها";
   }
 });
+
+
+/* HAMRAH_ADMIN_USER_REPORTS_UI_V1 */
+(function () {
+  const loadButton = document.getElementById("admin-reports-load");
+  const statusBox = document.getElementById("admin-reports-status");
+  const list = document.getElementById("admin-reports-list");
+
+  if (!loadButton || !statusBox || !list) return;
+
+  const reasons = {
+    spam: "هرزنامه و اسپم",
+    harassment: "آزار و اذیت",
+    scam: "کلاهبرداری",
+    inappropriate_content: "محتوای نامناسب",
+    impersonation: "جعل هویت",
+    other: "سایر"
+  };
+
+  function makeText(tag, value) {
+    const el = document.createElement(tag);
+    el.textContent = value == null ? "" : String(value);
+    return el;
+  }
+
+  function formatDate(value) {
+    if (!value) return "زمان نامشخص";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return new Intl.DateTimeFormat("fa-IR", {
+      dateStyle: "medium",
+      timeStyle: "short"
+    }).format(date);
+  }
+
+  async function loadReports() {
+    loadButton.disabled = true;
+    statusBox.textContent = "در حال دریافت گزارش‌ها...";
+    list.replaceChildren();
+
+    try {
+      const response = await fetch("/admin/api/chat/reports", {
+        credentials: "same-origin",
+        cache: "no-store"
+      });
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.message || "دریافت گزارش‌ها ناموفق بود");
+      }
+
+      if (!data.reports.length) {
+        statusBox.textContent = "هنوز گزارشی ثبت نشده است.";
+        return;
+      }
+
+      data.reports.forEach(function (report) {
+        const card = document.createElement("article");
+        card.style.cssText =
+          "border:1px solid #d8dee3;border-radius:12px;padding:14px;margin:12px 0;background:#fff";
+
+        card.appendChild(makeText("h3", "گزارش #" + report.id));
+
+        card.appendChild(makeText("p",
+          "گزارش‌دهنده: " + report.reporter_name +
+          " — " + (report.reporter_phone || "شماره ثبت نشده")
+        ));
+
+        card.appendChild(makeText("p",
+          "کاربر گزارش‌شده: " + report.reported_name +
+          " — " + (report.reported_phone || "شماره ثبت نشده")
+        ));
+
+        card.appendChild(makeText("p",
+          "دلیل: " + (reasons[report.reason] || report.reason || "نامشخص")
+        ));
+
+        card.appendChild(makeText("p",
+          "توضیحات: " + (report.details || "توضیحی ثبت نشده است")
+        ));
+
+        card.appendChild(makeText("p",
+          "وضعیت: " + (report.status || "ثبت نشده")
+        ));
+
+        card.appendChild(makeText("small",
+          "تاریخ ثبت: " + formatDate(report.created_at)
+        ));
+
+        card.appendChild(makeText("p",
+          "شناسه گفت‌وگوی مرتبط: " + report.conversation_id
+        ));
+
+        const chatButton = document.createElement("button");
+        chatButton.type = "button";
+        chatButton.textContent = "رفتن به بخش گفت‌وگوها";
+        chatButton.addEventListener("click", function () {
+          adminRequestedConversationId = String(report.conversation_id);
+          document.getElementById("admin-chat-detail").hidden = true;
+          document.getElementById("admin-chat-list-view").hidden = false;
+          document.getElementById("admin-chat-load").click();
+          document.getElementById("admin-chat-list-view")
+            .scrollIntoView({ behavior: "smooth", block: "start" });
+        });
+
+        card.appendChild(chatButton);
+        list.appendChild(card);
+      });
+
+      statusBox.textContent =
+        "تعداد گزارش‌های دریافت‌شده: " + data.reports.length;
+    } catch (error) {
+      statusBox.textContent = error.message || "خطا در دریافت گزارش‌ها";
+    } finally {
+      loadButton.disabled = false;
+    }
+  }
+
+  loadButton.addEventListener("click", loadReports);
+})();
 
 
 /* HAMRAH_MARKET_STORE_ADMIN_UI_V1 */
@@ -4303,6 +4440,118 @@ app.get("/admin/api/chat/conversations/:id/messages", async (req, res) => {
     });
   }
 });
+app.get("/admin/api/chat/reports", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+
+  if (!adminAuth.isAdmin(req)) {
+    return res.status(401).json({
+      success: false,
+      message: "دسترسی مدیر لازم است"
+    });
+  }
+
+  try {
+    const { base, key } = marketConfig();
+
+    const headers = {
+      apikey: key,
+      Authorization: "Bearer " + key
+    };
+
+    const reportQuery = new URLSearchParams({
+      select: "id,reporter_id,reported_user_id,conversation_id,reason,details,status,created_at",
+      order: "created_at.desc",
+      limit: "200"
+    });
+
+    const reportResponse = await fetch(
+      base + "/rest/v1/chat_reports?" + reportQuery,
+      { headers }
+    );
+
+    if (!reportResponse.ok) {
+      throw new Error("chat_reports_read_failed_" + reportResponse.status);
+    }
+
+    const reports = await reportResponse.json();
+    const rows = Array.isArray(reports) ? reports : [];
+
+    const userIds = [...new Set(rows.flatMap(report => [
+      String(report.reporter_id),
+      String(report.reported_user_id)
+    ]).filter(id => /^[0-9]+$/.test(id)))];
+
+    let users = [];
+
+    if (userIds.length) {
+      const userQuery = new URLSearchParams({
+        select: "id,phone,first_name,surname,username",
+        id: "in.(" + userIds.join(",") + ")"
+      });
+
+      const userResponse = await fetch(
+        base + "/rest/v1/app_users?" + userQuery,
+        { headers }
+      );
+
+      if (!userResponse.ok) {
+        throw new Error("chat_report_users_read_failed_" + userResponse.status);
+      }
+
+      users = await userResponse.json();
+    }
+
+    const userById = new Map(
+      (Array.isArray(users) ? users : []).map(user => {
+        const name = [
+          user.first_name,
+          user.surname
+        ].filter(Boolean).join(" ").trim()
+          || String(user.username || ("کاربر " + user.id));
+
+        return [String(user.id), {
+          name,
+          phone: String(user.phone || "")
+        }];
+      })
+    );
+
+    return res.json({
+      success: true,
+      reports: rows.map(report => {
+        const reporter = userById.get(String(report.reporter_id)) || {};
+        const reported = userById.get(String(report.reported_user_id)) || {};
+
+        return {
+          id: report.id,
+          reporter_id: report.reporter_id,
+          reporter_name: reporter.name || ("کاربر " + report.reporter_id),
+          reporter_phone: reporter.phone || "",
+          reported_user_id: report.reported_user_id,
+          reported_name: reported.name || ("کاربر " + report.reported_user_id),
+          reported_phone: reported.phone || "",
+          conversation_id: report.conversation_id,
+          reason: report.reason,
+          details: report.details,
+          status: report.status,
+          created_at: report.created_at
+        };
+      })
+    });
+  } catch (error) {
+    console.error(
+      "ADMIN_CHAT_REPORTS_ERROR:",
+      String(error.message || error).slice(0, 150)
+    );
+
+    return res.status(503).json({
+      success: false,
+      message: "دریافت گزارش‌های کاربران ناموفق بود"
+    });
+  }
+});
+
+
 /* END ADMIN_CHAT_VIEW_API */
 
 
