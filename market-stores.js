@@ -155,7 +155,14 @@ module.exports = function registerMarketStores(app, deps) {
       const storeName = String(req.body?.store_name || "").trim();
       const description = String(req.body?.description || "").trim().slice(0, 2000);
       const phone = String(req.body?.phone || "").trim();
+      const country = String(req.body?.country || "").trim().slice(0, 100);
+      const province = String(req.body?.province || "").trim().slice(0, 100);
       const city = String(req.body?.city || "").trim().slice(0, 100);
+      const address = String(req.body?.address || "").trim().slice(0, 500);
+      const hasLatitude = req.body?.latitude !== null && req.body?.latitude !== undefined && String(req.body.latitude).trim() !== "";
+      const hasLongitude = req.body?.longitude !== null && req.body?.longitude !== undefined && String(req.body.longitude).trim() !== "";
+      const latitude = hasLatitude ? Number(req.body.latitude) : null;
+      const longitude = hasLongitude ? Number(req.body.longitude) : null;
       const documents = Array.isArray(req.body?.documents) ? req.body?.documents : [];
 
       if (storeName.length < 2 || storeName.length > 80 ||
@@ -163,6 +170,16 @@ module.exports = function registerMarketStores(app, deps) {
         return res.status(400).json({ success: false, message: "نام فروشگاه یا شماره تماس معتبر نیست" });
       }
 
+      if (hasLatitude !== hasLongitude ||
+          (hasLatitude && (
+            !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+            !Number.isFinite(longitude) || longitude < -180 || longitude > 180
+          ))) {
+        return res.status(400).json({
+          success: false,
+          message: "موقعیت جغرافیایی معتبر نیست"
+        });
+      }
       if (documents.length < 1 || documents.length > 3) {
         return res.status(400).json({ success: false, message: "حداقل یک و حداکثر سه مدرک ارسال کنید" });
       }
@@ -207,7 +224,12 @@ module.exports = function registerMarketStores(app, deps) {
           store_name: storeName,
           description,
           phone,
+          country,
+          province,
           city,
+          address,
+          latitude,
+          longitude,
           status: "pending"
         },
         "return=representation"
@@ -272,7 +294,7 @@ module.exports = function registerMarketStores(app, deps) {
       if (a.error) return res.status(a.error).json({ success: false, message: a.message });
 
       const rows = await db(
-        "market_stores?select=id,store_name,description,phone,city,status,rejection_reason,submitted_at,reviewed_at,created_at&owner_user_id=eq." +
+        "market_stores?select=id,store_name,description,phone,country,province,city,address,latitude,longitude,status,rejection_reason,submitted_at,reviewed_at,created_at&owner_user_id=eq." +
         encodeURIComponent(String(a.user.id)) + "&limit=1"
       );
 
@@ -295,7 +317,7 @@ module.exports = function registerMarketStores(app, deps) {
 
     try {
       const rows = await db(
-        "market_stores?select=id,owner_user_id,store_name,description,phone,city,status,submitted_at&status=eq.pending&order=submitted_at.asc&limit=100"
+        "market_stores?select=id,owner_user_id,store_name,description,phone,country,province,city,address,latitude,longitude,status,submitted_at&status=eq.pending&order=submitted_at.asc&limit=100"
       );
 
       const stores = Array.isArray(rows) ? rows : [];

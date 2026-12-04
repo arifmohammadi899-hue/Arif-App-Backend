@@ -1197,7 +1197,33 @@ document.getElementById("admin-chat-load").addEventListener("click", async funct
 
         card.appendChild(makeText("h3", store.store_name));
         card.appendChild(makeText("p", "شماره تماس: " + store.phone));
-        card.appendChild(makeText("p", "شهر: " + store.city));
+        card.appendChild(makeText("p", "کشور: " + (store.country || "—")));
+      card.appendChild(makeText("p", "استان: " + (store.province || "—")));
+      card.appendChild(makeText("p", "شهر: " + (store.city || "—")));
+      card.appendChild(makeText("p", "آدرس: " + (store.address || "—")));
+
+      const hasLocation = store.latitude !== null &&
+        store.latitude !== undefined && String(store.latitude).trim() !== "" &&
+        store.longitude !== null &&
+        store.longitude !== undefined && String(store.longitude).trim() !== "";
+
+      if (hasLocation) {
+        const lat = Number(store.latitude);
+        const lng = Number(store.longitude);
+
+        if (Number.isFinite(lat) && lat >= -90 && lat <= 90 &&
+            Number.isFinite(lng) && lng >= -180 && lng <= 180) {
+          const mapLink = document.createElement("a");
+          mapLink.textContent = "مشاهده موقعیت فروشگاه روی نقشه";
+          mapLink.href = "https://www.google.com/maps?q=" +
+            encodeURIComponent(lat + "," + lng);
+          mapLink.target = "_blank";
+          mapLink.rel = "noopener noreferrer";
+          mapLink.style.display = "inline-block";
+          mapLink.style.margin = "8px 0";
+          card.appendChild(mapLink);
+        }
+      }
         card.appendChild(makeText("p", "توضیحات: " + store.description));
         card.appendChild(makeText("small", "شناسه درخواست: " + store.id));
 
