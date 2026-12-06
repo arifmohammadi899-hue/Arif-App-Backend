@@ -1700,6 +1700,64 @@ app.post("/api/marketplace/ads", async (req, res) => {
   }
 });
 
+app.get("/api/marketplace/my-ads", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+
+  const session = marketSession(req);
+  if (!session) {
+    return res.status(401).json({ success: false, message: "ابتدا وارد حساب شوید" });
+  }
+
+  try {
+    const { base, key } = marketConfig();
+    const user = await marketUser(session.email);
+
+    if (!user) {
+      return res.status(404).json({ success: false, message: "حساب کاربری پیدا نشد" });
+    }
+
+    const q = new URLSearchParams({
+      select: "id,user_id,category,title,price,currency,description,phone,city,address,latitude,longitude,photos,video_url,seller,created_at",
+      user_id: "eq." + user.id,
+      order: "created_at.desc",
+      limit: "100"
+    });
+
+    const r = await fetch(base + "/rest/v1/marketplace_ads?" + q, {
+      headers: {
+        apikey: key,
+        Authorization: "Bearer " + key
+      }
+    });
+
+    if (!r.ok) {
+      console.error("MARKETPLACE_MY_ADS_ERROR:", r.status);
+      return res.status(503).json({ success: false, message: "دریافت آگهی‌های شما ناموفق بود" });
+    }
+
+    const rows = await r.json();
+
+    const ads = await Promise.all(rows.map(async ad => {
+      const storedPhotos = Array.isArray(ad.photos) ? ad.photos : [];
+      const photos = await Promise.all(
+        storedPhotos.map(path => marketSignedMedia(base, key, path))
+      );
+      const video_url = await marketSignedMedia(base, key, ad.video_url || "");
+
+      return { ...ad, photos: photos.filter(Boolean), video_url };
+    }));
+
+    return res.json({ success: true, ads });
+
+  } catch (e) {
+    console.error("MARKETPLACE_MY_ADS_ERROR:", String(e.message || e).slice(0, 150));
+    return res.status(503).json({
+      success: false,
+      message: "اتصال بازار آنلاین برقرار نشد"
+    });
+  }
+});
+
 app.delete("/api/marketplace/ads/:id", async (req, res) => {
   const session = marketSession(req);
   if (!session) return res.status(401).json({ success: false, message: "ورود معتبر لازم است" });
