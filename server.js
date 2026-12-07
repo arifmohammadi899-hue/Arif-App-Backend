@@ -5014,6 +5014,42 @@ app.delete("/api/chat/push-token", async (req, res) => {
   }
 });
 
+// ARIF_FCM_INVALID_TOKEN_CLEANUP_V1
+async function arifDeactivateInvalidFcmToken(base, key, userId, token) {
+  try {
+    const query = new URLSearchParams({
+      user_id: "eq." + String(userId),
+      fcm_token: "eq." + String(token)
+    });
+
+    const response = await fetch(
+      base + "/rest/v1/user_fcm_tokens?" + query.toString(),
+      {
+        method: "PATCH",
+        headers: {
+          apikey: key,
+          Authorization: "Bearer " + key,
+          "Content-Type": "application/json",
+          Prefer: "return=minimal"
+        },
+        body: JSON.stringify({
+          is_active: false,
+          updated_at: new Date().toISOString()
+        })
+      }
+    );
+
+    if (!response.ok) {
+      console.error("ARIF_FCM_INVALID_TOKEN_DEACTIVATE_ERROR:", response.status);
+    }
+  } catch (error) {
+    console.error(
+      "ARIF_FCM_INVALID_TOKEN_DEACTIVATE_ERROR:",
+      String(error.message || error).slice(0, 150)
+    );
+  }
+}
+
 async function arifSendIncomingCallPush(recipientUserId, callerUserId, conversationId, callId, mode) {
   if (!arifFirebaseMessaging) return;
 
@@ -5065,13 +5101,24 @@ async function arifSendIncomingCallPush(recipientUserId, callerUserId, conversat
       }
     });
 
-    result.responses.forEach((item, index) => {
+    for (const [index, item] of result.responses.entries()) {
       if (!item.success) {
+        const errorCode = item.error?.code || "unknown";
+
         console.error("ARIF_FCM_CALL_PUSH_ERROR_DETAIL:", index,
-          item.error?.code || "unknown",
+          errorCode,
           String(item.error?.message || "").slice(0, 180));
+
+        if (
+          errorCode === "messaging/registration-token-not-registered" ||
+          errorCode === "messaging/invalid-registration-token"
+        ) {
+          await arifDeactivateInvalidFcmToken(
+            base, key, recipientUserId, tokens[index]
+          );
+        }
       }
-    });
+    }
     console.log(
       "ARIF_FCM_CALL_PUSH_RESULT:",
       "success=" + result.successCount,
@@ -5175,13 +5222,24 @@ async function arifSendChatMessagePush(
       }
     });
 
-    result.responses.forEach((item, index) => {
+    for (const [index, item] of result.responses.entries()) {
       if (!item.success) {
+        const errorCode = item.error?.code || "unknown";
+
         console.error("ARIF_FCM_MESSAGE_PUSH_ERROR_DETAIL:", index,
-          item.error?.code || "unknown",
+          errorCode,
           String(item.error?.message || "").slice(0, 180));
+
+        if (
+          errorCode === "messaging/registration-token-not-registered" ||
+          errorCode === "messaging/invalid-registration-token"
+        ) {
+          await arifDeactivateInvalidFcmToken(
+            base, key, recipientUserId, tokens[index]
+          );
+        }
       }
-    });
+    }
     console.log(
       "ARIF_FCM_MESSAGE_PUSH_RESULT:",
       "success=" + result.successCount,
