@@ -5065,6 +5065,13 @@ async function arifSendIncomingCallPush(recipientUserId, callerUserId, conversat
       }
     });
 
+    result.responses.forEach((item, index) => {
+      if (!item.success) {
+        console.error("ARIF_FCM_CALL_PUSH_ERROR_DETAIL:", index,
+          item.error?.code || "unknown",
+          String(item.error?.message || "").slice(0, 180));
+      }
+    });
     console.log(
       "ARIF_FCM_CALL_PUSH_RESULT:",
       "success=" + result.successCount,
@@ -5168,6 +5175,13 @@ async function arifSendChatMessagePush(
       }
     });
 
+    result.responses.forEach((item, index) => {
+      if (!item.success) {
+        console.error("ARIF_FCM_MESSAGE_PUSH_ERROR_DETAIL:", index,
+          item.error?.code || "unknown",
+          String(item.error?.message || "").slice(0, 180));
+      }
+    });
     console.log(
       "ARIF_FCM_MESSAGE_PUSH_RESULT:",
       "success=" + result.successCount,
