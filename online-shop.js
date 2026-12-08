@@ -6,7 +6,10 @@ module.exports = function registerOnlineShop(app, deps) {
   const { marketConfig, marketSession, marketUser } = deps;
   const BUCKET = "online-shop-products";
   const MAX_FILE_BYTES = 5 * 1024 * 1024;
-  const MAX_PHOTOS = 4;
+  const MAX_VIDEO_BYTES = 20 * 1024 * 1024;
+  const MAX_PHOTOS = 8;
+  const MAX_VIDEOS = 2;
+  const MAX_TOTAL_MEDIA_BYTES = 30 * 1024 * 1024;
 
   async function db(path, method = "GET", body = null, prefer = "") {
     const { base, key } = marketConfig();
@@ -66,6 +69,7 @@ module.exports = function registerOnlineShop(app, deps) {
 
     const mime = match[1];
     const buffer = Buffer.from(match[2], "base64");
+
     if (!buffer.length || buffer.length > MAX_FILE_BYTES) {
       throw badRequest("حجم هر عکس نباید بیشتر از ۵ مگابایت باشد");
     }
@@ -85,6 +89,37 @@ module.exports = function registerOnlineShop(app, deps) {
     };
   }
 
+  function parseVideo(dataUrl) {
+    const match = /^data:(video\/mp4|video\/quicktime|video\/webm);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ""));
+    if (!match) throw badRequest("ویدئو باید MP4 یا MOV یا WebM باشد");
+
+    const mime = match[1];
+    const buffer = Buffer.from(match[2], "base64");
+
+    if (!buffer.length || buffer.length > MAX_VIDEO_BYTES) {
+      throw badRequest("حجم هر ویدئو نباید بیشتر از ۲۰ مگابایت باشد");
+    }
+
+    const isMp4 = (mime === "video/mp4" || mime === "video/quicktime") &&
+      buffer.length >= 12 && buffer.subarray(4, 8).toString() === "ftyp";
+    const isWebm = mime === "video/webm" &&
+      buffer.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+
+    if (!isMp4 && !isWebm) {
+      throw badRequest("محتوای ویدئو با فرمت اعلام‌شده مطابقت ندارد");
+    }
+
+    return {
+      mime,
+      buffer,
+      ext: {
+        "video/mp4": "mp4",
+        "video/quicktime": "mov",
+        "video/webm": "webm"
+      }[mime]
+    };
+  }
+
   async function uploadPhoto(base, key, path, file) {
     const encoded = path.split("/").map(encodeURIComponent).join("/");
     const response = await fetch(
@@ -100,11 +135,15 @@ module.exports = function registerOnlineShop(app, deps) {
         body: file.buffer
       }
     );
-    if (!response.ok) throw new Error("آپلود عکس ناموفق بود؛ تنظیمات Bucket را بررسی کنید");
+
+    if (!response.ok) {
+      console.error("ONLINE_SHOP_MEDIA_UPLOAD_FAILED:", response.status);
+      throw new Error("آپلود فایل محصول ناموفق بود؛ تنظیمات Bucket را بررسی کنید");
+    }
   }
 
   async function deletePhotos(base, key, paths) {
-    if (!paths.length) return;
+    if (!Array.isArray(paths) || !paths.length) return;
     try {
       await fetch(base + "/storage/v1/object/" + BUCKET, {
         method: "DELETE",
@@ -132,28 +171,34 @@ module.exports = function registerOnlineShop(app, deps) {
         body: JSON.stringify({ expiresIn: 3600 })
       }
     );
+
     if (!response.ok) throw new Error("photo_sign_failed");
     const data = await response.json();
     const signed = data.signedURL || data.signedUrl || "";
     if (!signed) throw new Error("photo_sign_failed");
     if (/^https?:\/\//i.test(signed)) return signed;
+
     const part = signed.startsWith("/") ? signed : "/" + signed;
     return base + (part.startsWith("/storage/v1/") ? part : "/storage/v1" + part);
   }
 
   async function withPhotoUrls(row) {
     const { base, key } = marketConfig();
-    const paths = Array.isArray(row.photos) ? row.photos : [];
-    const photos = await Promise.all(paths.map(path => signedPhoto(base, key, path)));
-    return { ...row, photos };
-  }
+    const photoPaths = Array.isArray(row.photos) ? row.photos : [];
+    const videoPaths = Array.isArray(row.videos) ? row.videos : [];
 
-  async function getOwnedStore(userId) {
-    const rows = await db(
-      "market_stores?select=id,store_name,status,owner_user_id&owner_user_id=eq." +
-      encodeURIComponent(String(userId)) + "&limit=1"
-    );
-    return Array.isArray(rows) && rows.length ? rows[0] : null;
+    const [photos, videos] = await Promise.all([
+      Promise.all(photoPaths.map(path => signedPhoto(base, key, path))),
+      Promise.all(videoPaths.map(path => signedPhoto(base, key, path)))
+    ]);
+
+    const original = Number(row.original_price || 0);
+    const price = Number(row.price || 0);
+    const discount_percent = original > price && original > 0
+      ? Math.round(((original - price) / original) * 100)
+      : 0;
+
+    return { ...row, photos, videos, discount_percent };
   }
 
   function validateProduct(body, requirePhotos, partial = false) {
@@ -194,6 +239,20 @@ module.exports = function registerOnlineShop(app, deps) {
       result.price = price;
     }
 
+    if (has("original_price")) {
+      if (body.original_price === null || body.original_price === "") {
+        result.original_price = null;
+      } else {
+        const original = Number(body.original_price);
+        if (!Number.isSafeInteger(original) || original < 0) {
+          throw badRequest("قیمت اصلی محصول معتبر نیست");
+        }
+        result.original_price = original;
+      }
+    } else if (!partial) {
+      result.original_price = null;
+    }
+
     if (!partial || has("stock")) {
       const stock = Number(body.stock);
       if (!Number.isSafeInteger(stock) || stock < 0) {
@@ -212,11 +271,35 @@ module.exports = function registerOnlineShop(app, deps) {
 
     if (has("photos") || requirePhotos) {
       if (!Array.isArray(body.photos) ||
-          body.photos.length < 1 ||
-          body.photos.length > MAX_PHOTOS) {
-        throw badRequest("برای محصول حداقل یک و حداکثر چهار عکس ارسال کنید");
+          body.photos.length > MAX_PHOTOS ||
+          (requirePhotos && body.photos.length < 1)) {
+        throw badRequest("محصول باید حداقل یک و حداکثر هشت عکس داشته باشد");
       }
       result.photos = body.photos.map(parsePhoto);
+    }
+
+    if (has("videos")) {
+      if (!Array.isArray(body.videos) || body.videos.length > MAX_VIDEOS) {
+        throw badRequest("حداکثر دو ویدئو برای هر محصول مجاز است");
+      }
+      result.videos = body.videos.map(parseVideo);
+    } else if (!partial) {
+      result.videos = [];
+    }
+
+    const mediaBytes =
+      (result.photos || []).reduce((sum, file) => sum + file.buffer.length, 0) +
+      (result.videos || []).reduce((sum, file) => sum + file.buffer.length, 0);
+
+    if (mediaBytes > MAX_TOTAL_MEDIA_BYTES) {
+      throw badRequest("حجم مجموع عکس‌ها و ویدئوهای محصول نباید بیشتر از ۳۰ مگابایت باشد");
+    }
+
+    if (result.original_price !== undefined &&
+        result.original_price !== null &&
+        result.price !== undefined &&
+        result.original_price < result.price) {
+      throw badRequest("قیمت اصلی نباید کمتر از قیمت فروش باشد");
     }
 
     if (partial && Object.keys(result).length === 0) {
@@ -226,10 +309,10 @@ module.exports = function registerOnlineShop(app, deps) {
     return result;
   }
 
-
   async function savePhotos(userId, storeId, prepared) {
     const { base, key } = marketConfig();
     const uploaded = [];
+
     try {
       for (const file of prepared) {
         const path = String(userId) + "/" + storeId + "/" +
@@ -242,6 +325,32 @@ module.exports = function registerOnlineShop(app, deps) {
       await deletePhotos(base, key, uploaded);
       throw error;
     }
+  }
+
+  async function saveVideos(userId, storeId, prepared) {
+    const { base, key } = marketConfig();
+    const uploaded = [];
+
+    try {
+      for (const file of prepared) {
+        const path = String(userId) + "/" + storeId + "/" +
+          crypto.randomUUID() + "." + file.ext;
+        await uploadPhoto(base, key, path, file);
+        uploaded.push(path);
+      }
+      return uploaded;
+    } catch (error) {
+      await deletePhotos(base, key, uploaded);
+      throw error;
+    }
+  }
+
+  async function getOwnedStore(userId) {
+    const rows = await db(
+      "market_stores?select=id,store_name,status,owner_user_id&owner_user_id=eq." +
+      encodeURIComponent(String(userId)) + "&limit=1"
+    );
+    return Array.isArray(rows) && rows.length ? rows[0] : null;
   }
 
   // فهرست عمومی فروشگاه‌های تأییدشده
@@ -263,7 +372,7 @@ module.exports = function registerOnlineShop(app, deps) {
       const limit = Math.max(1, Math.min(40, Number.parseInt(req.query.limit, 10) || 20));
       const offset = Math.max(0, Math.min(10000, Number.parseInt(req.query.offset, 10) || 0));
       let path =
-        "market_products?select=id,store_id,title,description,category,price,currency,stock,photos,created_at,updated_at,store:market_stores!inner(id,store_name,status)" +
+        "market_products?select=id,store_id,title,description,category,price,original_price,currency,stock,photos,videos,created_at,updated_at,store:market_stores!inner(id,store_name,status)" +
         "&status=eq.published&store.status=eq.approved" +
         "&order=created_at.desc&limit=" + limit + "&offset=" + offset;
 
@@ -302,7 +411,7 @@ module.exports = function registerOnlineShop(app, deps) {
       }
 
       const rows = await db(
-        "market_products?select=id,store_id,title,description,category,price,currency,stock,photos,created_at,updated_at" +
+        "market_products?select=id,store_id,title,description,category,price,original_price,currency,stock,photos,videos,created_at,updated_at" +
         "&store_id=eq." + encodeURIComponent(req.params.id) +
         "&status=eq.published&order=created_at.desc&limit=100"
       );
@@ -314,20 +423,46 @@ module.exports = function registerOnlineShop(app, deps) {
   });
 
   // اطلاعات فروشگاه و محصولات صاحب حساب
+  // HAMRAH_OWNER_PRODUCTS_PAGINATION_V1
   app.get("/api/online-shop/mine", async (req, res) => {
     try {
       const a = await auth(req);
       if (a.error) return res.status(a.error).json({ success: false, message: a.message });
 
       const store = await getOwnedStore(a.user.id);
-      if (!store) return res.json({ success: true, store: null, products: [] });
+      if (!store) {
+        return res.json({
+          success: true,
+          store: null,
+          products: [],
+          has_more: false,
+          next_offset: 0
+        });
+      }
+
+      const rawLimit = Number.parseInt(req.query.limit, 10);
+      const rawOffset = Number.parseInt(req.query.offset, 10);
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(50, rawLimit)) : 50;
+      const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.min(1000000, rawOffset)) : 0;
 
       const rows = await db(
-        "market_products?select=id,store_id,title,description,category,price,currency,stock,photos,status,created_at,updated_at" +
-        "&store_id=eq." + encodeURIComponent(store.id) + "&order=created_at.desc&limit=100"
+        "market_products?select=id,store_id,title,description,category,price,original_price,currency,stock,photos,videos,status,created_at,updated_at" +
+        "&store_id=eq." + encodeURIComponent(store.id) +
+        "&order=created_at.desc&limit=" + (limit + 1) +
+        "&offset=" + offset
       );
-      const products = await Promise.all((rows || []).map(withPhotoUrls));
-      return res.json({ success: true, store, products });
+
+      const hasMore = (rows || []).length > limit;
+      const pageRows = (rows || []).slice(0, limit);
+      const products = await Promise.all(pageRows.map(withPhotoUrls));
+
+      return res.json({
+        success: true,
+        store,
+        products,
+        has_more: hasMore,
+        next_offset: offset + products.length
+      });
     } catch (error) {
       return fail(res, error, "دریافت اطلاعات فروشگاه ناموفق بود");
     }
@@ -335,19 +470,27 @@ module.exports = function registerOnlineShop(app, deps) {
 
   // ثبت محصول توسط صاحب فروشگاه تأییدشده
   app.post("/api/online-shop/products", async (req, res) => {
-    let uploaded = [];
+    let uploadedPhotos = [];
+    let uploadedVideos = [];
     let saved = false;
+
     try {
       const a = await auth(req);
-      if (a.error) return res.status(a.error).json({ success: false, message: a.message });
+      if (a.error) {
+        return res.status(a.error).json({ success: false, message: a.message });
+      }
 
       const store = await getOwnedStore(a.user.id);
       if (!store || store.status !== "approved") {
-        return res.status(403).json({ success: false, message: "فقط فروشگاه تأییدشده می‌تواند محصول ثبت کند" });
+        return res.status(403).json({
+          success: false,
+          message: "فقط فروشگاه تأییدشده می‌تواند محصول ثبت کند"
+        });
       }
 
       const item = validateProduct(req.body, true);
-      uploaded = await savePhotos(a.user.id, store.id, item.photos);
+      uploadedPhotos = await savePhotos(a.user.id, store.id, item.photos);
+      uploadedVideos = await saveVideos(a.user.id, store.id, item.videos || []);
 
       const rows = await db("market_products", "POST", {
         store_id: store.id,
@@ -355,9 +498,11 @@ module.exports = function registerOnlineShop(app, deps) {
         description: item.description,
         category: item.category,
         price: item.price,
+        original_price: item.original_price,
         currency: item.currency,
         stock: item.stock,
-        photos: uploaded,
+        photos: uploadedPhotos,
+        videos: uploadedVideos,
         status: item.status
       }, "return=representation");
 
@@ -369,50 +514,95 @@ module.exports = function registerOnlineShop(app, deps) {
       const product = await withPhotoUrls(rows[0]);
       return res.status(201).json({ success: true, product });
     } catch (error) {
-      if (uploaded.length && !saved) {
+      if (!saved) {
         const { base, key } = marketConfig();
-        await deletePhotos(base, key, uploaded);
+        await deletePhotos(base, key, uploadedPhotos);
+        await deletePhotos(base, key, uploadedVideos);
       }
-      return fail(res, error,
+      return fail(
+        res,
+        error,
         error.message && error.message !== "database_request_failed"
-          ? error.message : "ثبت محصول ناموفق بود");
+          ? error.message : "ثبت محصول ناموفق بود"
+      );
     }
   });
 
+  // ویرایش محصول فقط توسط صاحب همان فروشگاه
   app.patch("/api/online-shop/products/:id", async (req, res) => {
-    let uploaded = [];
+    let uploadedPhotos = [];
+    let uploadedVideos = [];
     let updated = false;
+
     try {
       const a = await auth(req);
-      if (a.error) return res.status(a.error).json({ success: false, message: a.message });
+      if (a.error) {
+        return res.status(a.error).json({ success: false, message: a.message });
+      }
 
       if (!validUuid(req.params.id)) {
-        return res.status(400).json({ success: false, message: "شناسه محصول معتبر نیست" });
+        return res.status(400).json({
+          success: false,
+          message: "شناسه محصول معتبر نیست"
+        });
       }
 
       const store = await getOwnedStore(a.user.id);
       if (!store || store.status !== "approved") {
-        return res.status(403).json({ success: false, message: "دسترسی فروشگاه تأییدشده لازم است" });
+        return res.status(403).json({
+          success: false,
+          message: "دسترسی فروشگاه تأییدشده لازم است"
+        });
       }
 
       const existing = await db(
-        "market_products?select=id,photos&store_id=eq." + encodeURIComponent(store.id) +
+        "market_products?select=id,photos,videos,price,original_price,status" +
+        "&store_id=eq." + encodeURIComponent(store.id) +
         "&id=eq." + encodeURIComponent(req.params.id) + "&limit=1"
       );
 
       if (!Array.isArray(existing) || !existing.length) {
-        return res.status(404).json({ success: false, message: "محصول پیدا نشد" });
+        return res.status(404).json({
+          success: false,
+          message: "محصول پیدا نشد"
+        });
       }
 
+      const old = existing[0];
       const item = validateProduct(req.body, false, true);
 
+      const finalPrice = item.price !== undefined
+        ? item.price : Number(old.price || 0);
+      const finalOriginal = Object.prototype.hasOwnProperty.call(item, "original_price")
+        ? item.original_price
+        : (old.original_price == null ? null : Number(old.original_price));
+
+      if (finalOriginal !== null && finalOriginal < finalPrice) {
+        throw badRequest("قیمت اصلی نباید کمتر از قیمت فروش باشد");
+      }
+
       if (item.photos !== undefined) {
-        uploaded = await savePhotos(a.user.id, store.id, item.photos);
+        uploadedPhotos = await savePhotos(a.user.id, store.id, item.photos);
+      }
+      if (item.videos !== undefined) {
+        uploadedVideos = await saveVideos(a.user.id, store.id, item.videos);
+      }
+
+      const finalPhotos = item.photos !== undefined
+        ? uploadedPhotos
+        : (Array.isArray(old.photos) ? old.photos : []);
+
+      const finalStatus = item.status !== undefined ? item.status : old.status;
+      if (finalStatus === "published" && finalPhotos.length < 1) {
+        throw badRequest("برای انتشار محصول حداقل یک عکس لازم است");
       }
 
       const update = { ...item };
       delete update.photos;
-      if (item.photos !== undefined) update.photos = uploaded;
+      delete update.videos;
+
+      if (item.photos !== undefined) update.photos = uploadedPhotos;
+      if (item.videos !== undefined) update.videos = uploadedVideos;
 
       const rows = await db(
         "market_products?store_id=eq." + encodeURIComponent(store.id) +
@@ -429,21 +619,27 @@ module.exports = function registerOnlineShop(app, deps) {
       updated = true;
       const product = await withPhotoUrls(rows[0]);
 
+      const { base, key } = marketConfig();
       if (item.photos !== undefined) {
-        const oldPaths = Array.isArray(existing[0].photos) ? existing[0].photos : [];
-        const { base, key } = marketConfig();
-        await deletePhotos(base, key, oldPaths);
+        await deletePhotos(base, key, Array.isArray(old.photos) ? old.photos : []);
+      }
+      if (item.videos !== undefined) {
+        await deletePhotos(base, key, Array.isArray(old.videos) ? old.videos : []);
       }
 
       return res.json({ success: true, product });
     } catch (error) {
-      if (uploaded.length && !updated) {
+      if (!updated) {
         const { base, key } = marketConfig();
-        await deletePhotos(base, key, uploaded);
+        await deletePhotos(base, key, uploadedPhotos);
+        await deletePhotos(base, key, uploadedVideos);
       }
-      return fail(res, error,
+      return fail(
+        res,
+        error,
         error.message && error.message !== "database_request_failed"
-          ? error.message : "ویرایش محصول ناموفق بود");
+          ? error.message : "ویرایش محصول ناموفق بود"
+      );
     }
   });
 
@@ -451,20 +647,36 @@ module.exports = function registerOnlineShop(app, deps) {
   app.delete("/api/online-shop/products/:id", async (req, res) => {
     try {
       const a = await auth(req);
-      if (a.error) return res.status(a.error).json({ success: false, message: a.message });
+      if (a.error) {
+        return res.status(a.error).json({ success: false, message: a.message });
+      }
+
       if (!validUuid(req.params.id)) {
-        return res.status(400).json({ success: false, message: "شناسه محصول معتبر نیست" });
+        return res.status(400).json({
+          success: false,
+          message: "شناسه محصول معتبر نیست"
+        });
       }
 
       const store = await getOwnedStore(a.user.id);
-      if (!store) return res.status(403).json({ success: false, message: "فروشگاه پیدا نشد" });
+      if (!store) {
+        return res.status(403).json({
+          success: false,
+          message: "فروشگاه پیدا نشد"
+        });
+      }
 
       const existing = await db(
-        "market_products?select=id,photos&store_id=eq." + encodeURIComponent(store.id) +
+        "market_products?select=id,photos,videos&store_id=eq." +
+        encodeURIComponent(store.id) +
         "&id=eq." + encodeURIComponent(req.params.id) + "&limit=1"
       );
+
       if (!Array.isArray(existing) || !existing.length) {
-        return res.status(404).json({ success: false, message: "محصول پیدا نشد" });
+        return res.status(404).json({
+          success: false,
+          message: "محصول پیدا نشد"
+        });
       }
 
       await db(
@@ -473,9 +685,16 @@ module.exports = function registerOnlineShop(app, deps) {
         "DELETE"
       );
 
-      const paths = Array.isArray(existing[0].photos) ? existing[0].photos : [];
       const { base, key } = marketConfig();
-      await deletePhotos(base, key, paths);
+      await deletePhotos(
+        base, key,
+        Array.isArray(existing[0].photos) ? existing[0].photos : []
+      );
+      await deletePhotos(
+        base, key,
+        Array.isArray(existing[0].videos) ? existing[0].videos : []
+      );
+
       return res.json({ success: true });
     } catch (error) {
       return fail(res, error, "حذف محصول ناموفق بود");
