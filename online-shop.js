@@ -287,6 +287,44 @@ module.exports = function registerOnlineShop(app, deps) {
       result.videos = [];
     }
 
+    // HAMRAH_ONLINE_SHOP_PRODUCT_SHIPPING_FIELDS_V1
+    if (!partial || has("shipping_fee")) {
+      const fee = body.shipping_fee === undefined ? 0 : Number(body.shipping_fee);
+      if (!Number.isSafeInteger(fee) || fee < 0) {
+        throw badRequest("هزینه ارسال معتبر نیست");
+      }
+      result.shipping_fee = fee;
+    }
+
+    if (!partial || has("shipping_method")) {
+      const method = String(body.shipping_method || "seller_delivery");
+      if (!["seller_delivery", "postal", "courier", "pickup"].includes(method)) {
+        throw badRequest("روش ارسال معتبر نیست");
+      }
+      result.shipping_method = method;
+    }
+
+    for (const field of ["delivery_min_days", "delivery_max_days"]) {
+      if (!partial || has(field)) {
+        const value = body[field];
+        if (value === undefined || value === null || value === "") {
+          result[field] = null;
+        } else {
+          const days = Number(value);
+          if (!Number.isSafeInteger(days) || days < 1 || days > 365) {
+            throw badRequest("مدت تحویل باید بین ۱ تا ۳۶۵ روز باشد");
+          }
+          result[field] = days;
+        }
+      }
+    }
+
+    if (result.delivery_min_days != null &&
+        result.delivery_max_days != null &&
+        result.delivery_max_days < result.delivery_min_days) {
+      throw badRequest("حداکثر مدت تحویل نباید کمتر از حداقل آن باشد");
+    }
+
     const mediaBytes =
       (result.photos || []).reduce((sum, file) => sum + file.buffer.length, 0) +
       (result.videos || []).reduce((sum, file) => sum + file.buffer.length, 0);
@@ -370,9 +408,10 @@ module.exports = function registerOnlineShop(app, deps) {
   app.get("/api/online-shop/products", async (req, res) => {
     try {
       const limit = Math.max(1, Math.min(40, Number.parseInt(req.query.limit, 10) || 20));
+      /* HAMRAH_ONLINE_SHOP_PUBLIC_STORE_CONTACT_V1 */
       const offset = Math.max(0, Math.min(10000, Number.parseInt(req.query.offset, 10) || 0));
       let path =
-        "market_products?select=id,store_id,title,description,category,price,original_price,currency,stock,photos,videos,created_at,updated_at,store:market_stores!inner(id,store_name,status)" +
+        "market_products?select=id,store_id,title,description,category,price,original_price,currency,stock,shipping_fee,shipping_method,delivery_min_days,delivery_max_days,photos,videos,created_at,updated_at,store:market_stores!inner(id,store_name,status,phone,country,province,city,address,latitude,longitude)" +
         "&status=eq.published&store.status=eq.approved" +
         "&order=created_at.desc&limit=" + limit + "&offset=" + offset;
 
@@ -411,7 +450,7 @@ module.exports = function registerOnlineShop(app, deps) {
       }
 
       const rows = await db(
-        "market_products?select=id,store_id,title,description,category,price,original_price,currency,stock,photos,videos,created_at,updated_at" +
+        "market_products?select=id,store_id,title,description,category,price,original_price,currency,stock,shipping_fee,shipping_method,delivery_min_days,delivery_max_days,photos,videos,created_at,updated_at" +
         "&store_id=eq." + encodeURIComponent(req.params.id) +
         "&status=eq.published&order=created_at.desc&limit=100"
       );
@@ -446,7 +485,7 @@ module.exports = function registerOnlineShop(app, deps) {
       const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.min(1000000, rawOffset)) : 0;
 
       const rows = await db(
-        "market_products?select=id,store_id,title,description,category,price,original_price,currency,stock,photos,videos,status,created_at,updated_at" +
+        "market_products?select=id,store_id,title,description,category,price,original_price,currency,stock,shipping_fee,shipping_method,delivery_min_days,delivery_max_days,photos,videos,status,created_at,updated_at" +
         "&store_id=eq." + encodeURIComponent(store.id) +
         "&order=created_at.desc&limit=" + (limit + 1) +
         "&offset=" + offset
@@ -501,6 +540,10 @@ module.exports = function registerOnlineShop(app, deps) {
         original_price: item.original_price,
         currency: item.currency,
         stock: item.stock,
+        shipping_fee: item.shipping_fee,
+        shipping_method: item.shipping_method,
+        delivery_min_days: item.delivery_min_days,
+        delivery_max_days: item.delivery_max_days,
         photos: uploadedPhotos,
         videos: uploadedVideos,
         status: item.status
@@ -556,7 +599,7 @@ module.exports = function registerOnlineShop(app, deps) {
       }
 
       const existing = await db(
-        "market_products?select=id,photos,videos,price,original_price,status" +
+        "market_products?select=id,photos,videos,price,original_price,status,delivery_min_days,delivery_max_days" +
         "&store_id=eq." + encodeURIComponent(store.id) +
         "&id=eq." + encodeURIComponent(req.params.id) + "&limit=1"
       );
@@ -570,6 +613,16 @@ module.exports = function registerOnlineShop(app, deps) {
 
       const old = existing[0];
       const item = validateProduct(req.body, false, true);
+
+      const finalMinDays = Object.prototype.hasOwnProperty.call(item, "delivery_min_days")
+        ? item.delivery_min_days : old.delivery_min_days;
+      const finalMaxDays = Object.prototype.hasOwnProperty.call(item, "delivery_max_days")
+        ? item.delivery_max_days : old.delivery_max_days;
+
+      if (finalMinDays != null && finalMaxDays != null &&
+          Number(finalMaxDays) < Number(finalMinDays)) {
+        throw badRequest("حداکثر مدت تحویل نباید کمتر از حداقل آن باشد");
+      }
 
       const finalPrice = item.price !== undefined
         ? item.price : Number(old.price || 0);
@@ -700,4 +753,315 @@ module.exports = function registerOnlineShop(app, deps) {
       return fail(res, error, "حذف محصول ناموفق بود");
     }
   });
+
+  // HAMRAH_ONLINE_SHOP_ORDER_API_V1
+
+  async function signOrderRows(rows) {
+    return Promise.all((rows || []).map(async order => {
+      const items = Array.isArray(order.items) ? order.items : [];
+      const signedItems = await Promise.all(items.map(async item => {
+        const paths = Array.isArray(item.product_photo_snapshot)
+          ? item.product_photo_snapshot : [];
+        const { base, key } = marketConfig();
+        const photos = await Promise.all(
+          paths.map(path => signedPhoto(base, key, path))
+        );
+        return { ...item, product_photo_snapshot: photos };
+      }));
+      return { ...order, items: signedItems };
+    }));
+  }
+
+  // ثبت سفارش مشتری؛ قیمت و موجودی فقط در RPC سمت سرور محاسبه می‌شوند
+  app.post("/api/online-shop/orders", async (req, res) => {
+    try {
+      const a = await auth(req);
+      if (a.error) {
+        return res.status(a.error).json({
+          success: false, message: a.message
+        });
+      }
+
+      const body = req.body || {};
+      if (!validUuid(body.store_id)) {
+        throw badRequest("شناسه فروشگاه معتبر نیست");
+      }
+      if (!Array.isArray(body.items) || !body.items.length ||
+          body.items.length > 50) {
+        throw badRequest("اقلام سفارش معتبر نیست");
+      }
+
+      for (const item of body.items) {
+        if (!item || typeof item !== "object" ||
+            !validUuid(item.product_id) ||
+            !Number.isSafeInteger(item.quantity) ||
+            item.quantity < 1 || item.quantity > 9999) {
+          throw badRequest("شناسه محصول یا تعداد آن معتبر نیست");
+        }
+      }
+
+      // HAMRAH_ORDER_DUPLICATE_ITEMS_MERGE_V1
+      const mergedItems = new Map();
+      for (const item of body.items) {
+        const productId = item.product_id.toLowerCase();
+        const previous = mergedItems.get(productId) || 0;
+        const quantity = previous + item.quantity;
+
+        if (!Number.isSafeInteger(quantity) || quantity > 9999) {
+          throw badRequest("مجموع تعداد یک محصول نباید بیشتر از ۹۹۹۹ باشد");
+        }
+
+        mergedItems.set(productId, quantity);
+      }
+
+      const normalizedItems = Array.from(mergedItems, ([product_id, quantity]) => ({
+        product_id,
+        quantity
+      }));
+
+      const customerName = String(body.customer_name || "").trim();
+      const customerPhone = String(body.customer_phone || "").trim();
+      const deliveryAddress = String(body.delivery_address || "").trim();
+
+      if (customerName.length < 2 || customerName.length > 120 ||
+          customerPhone.length < 5 || customerPhone.length > 40 ||
+          deliveryAddress.length < 3 || deliveryAddress.length > 1000) {
+        throw badRequest("نام، شماره تماس یا نشانی تحویل معتبر نیست");
+      }
+
+      const coordinate = value => {
+        if (value === undefined || value === null || value === "") return null;
+        const number = Number(value);
+        if (!Number.isFinite(number)) {
+          throw badRequest("مختصات نشانی معتبر نیست");
+        }
+        return number;
+      };
+
+      const result = await db(
+        "rpc/online_shop_create_order",
+        "POST",
+        {
+          p_customer_user_id: a.user.id,
+          p_store_id: body.store_id,
+          p_items: normalizedItems,
+          p_customer_name: customerName,
+          p_customer_phone: customerPhone,
+          p_delivery_country: String(body.delivery_country || "").trim().slice(0, 100) || null,
+          p_delivery_province: String(body.delivery_province || "").trim().slice(0, 100) || null,
+          p_delivery_city: String(body.delivery_city || "").trim().slice(0, 100) || null,
+          p_delivery_address: deliveryAddress,
+          p_delivery_latitude: coordinate(body.delivery_latitude),
+          p_delivery_longitude: coordinate(body.delivery_longitude),
+          p_customer_note: String(body.customer_note || "").trim().slice(0, 1000) || null
+        }
+      );
+
+      return res.status(201).json({
+        success: true,
+        order: result
+      });
+    } catch (error) {
+      return fail(
+        res, error,
+        error.message && error.message !== "database_request_failed"
+          ? error.message : "ثبت سفارش ناموفق بود"
+      );
+    }
+  });
+
+  // سفارش‌های مشتری واردشده؛ فقط سفارش‌های متعلق به خودش
+  app.get("/api/online-shop/orders/mine", async (req, res) => {
+    try {
+      const a = await auth(req);
+      if (a.error) {
+        return res.status(a.error).json({
+          success: false, message: a.message
+        });
+      }
+
+      const rows = await db(
+        "online_shop_orders?select=*,items:online_shop_order_items(*)&customer_user_id=eq." +
+        encodeURIComponent(String(a.user.id)) +
+        "&order=created_at.desc&limit=50"
+      );
+
+      const orders = await signOrderRows(rows || []);
+      return res.json({ success: true, orders });
+    } catch (error) {
+      return fail(res, error, "دریافت سفارش‌های شما ناموفق بود");
+    }
+  });
+
+  // سفارش‌های فروشنده؛ فقط سفارش‌های فروشگاه متعلق به او
+  app.get("/api/online-shop/orders/seller", async (req, res) => {
+    try {
+      const a = await auth(req);
+      if (a.error) {
+        return res.status(a.error).json({
+          success: false, message: a.message
+        });
+      }
+
+      const store = await getOwnedStore(a.user.id);
+      if (!store) {
+        return res.status(403).json({
+          success: false, message: "فروشگاه متعلق به شما پیدا نشد"
+        });
+      }
+
+      const allowedStatuses = [
+        "pending", "accepted", "rejected",
+        "preparing", "shipped", "delivered", "cancelled"
+      ];
+      const status = String(req.query.status || "");
+      if (status && !allowedStatuses.includes(status)) {
+        throw badRequest("وضعیت سفارش معتبر نیست");
+      }
+
+      const rows = await db(
+        "online_shop_orders?select=*,items:online_shop_order_items(*)&store_id=eq." +
+        encodeURIComponent(store.id) +
+        (status ? "&status=eq." + encodeURIComponent(status) : "") +
+        "&order=created_at.desc&limit=100"
+      );
+
+      const orders = await signOrderRows(rows || []);
+      return res.json({ success: true, orders });
+    } catch (error) {
+      return fail(res, error, "دریافت سفارش‌های فروشگاه ناموفق بود");
+    }
+  });
+
+  // HAMRAH_ORDER_RPC_ATOMIC_V1
+
+  // تغییر وضعیت سفارش فقط توسط صاحب فروشگاه؛
+  // تغییر وضعیت و بازگشت موجودی در تابع اتمیک PostgreSQL
+  app.patch("/api/online-shop/orders/:id/status", async (req, res) => {
+    try {
+      const a = await auth(req);
+      if (a.error) {
+        return res.status(a.error).json({
+          success: false, message: a.message
+        });
+      }
+
+      if (!validUuid(req.params.id)) {
+        throw badRequest("شناسه سفارش معتبر نیست");
+      }
+
+      const store = await getOwnedStore(a.user.id);
+      if (!store) {
+        return res.status(403).json({
+          success: false, message: "فروشگاه متعلق به شما پیدا نشد"
+        });
+      }
+
+      const body = req.body || {};
+      const nextStatus = String(body.status || "");
+
+      const actionByStatus = {
+        accepted: "accept",
+        rejected: "reject",
+        preparing: "prepare",
+        shipped: "ship",
+        delivered: "deliver",
+        cancelled: "cancel"
+      };
+
+      const action = actionByStatus[nextStatus];
+      if (!action) {
+        throw badRequest("وضعیت سفارش معتبر نیست");
+      }
+
+      let rejectionReason = null;
+      if (action === "reject") {
+        rejectionReason = String(body.rejection_reason || "").trim();
+        if (rejectionReason.length < 2 || rejectionReason.length > 1000) {
+          throw badRequest("دلیل رد سفارش را وارد کنید");
+        }
+      }
+
+      const sellerNote = body.seller_note === undefined
+        ? null
+        : String(body.seller_note).trim().slice(0, 1000);
+
+      const trackingCode = body.tracking_code === undefined
+        ? null
+        : String(body.tracking_code).trim().slice(0, 120);
+
+      const result = await db(
+        "rpc/online_shop_manage_order",
+        "POST",
+        {
+          p_order_id: req.params.id,
+          p_actor_user_id: a.user.id,
+          p_actor_role: "seller",
+          p_action: action,
+          p_rejection_reason: rejectionReason,
+          p_seller_note: sellerNote,
+          p_tracking_code: trackingCode
+        }
+      );
+
+      if (!result || result.success !== true || !result.order) {
+        throw new Error("order_rpc_invalid_response");
+      }
+
+      return res.json({
+        success: true,
+        order: result.order,
+        stock_restored: result.stock_restored === true,
+        restored_items: result.restored_items || 0,
+        restored_quantity: result.restored_quantity || 0
+      });
+    } catch (error) {
+      return fail(res, error, "تغییر وضعیت یا لغو سفارش ناموفق بود؛ لطفاً وضعیت سفارش را تازه‌سازی کنید");
+    }
+  });
+
+  // لغو سفارش توسط مشتری؛ فقط سفارش pending
+  app.post("/api/online-shop/orders/:id/cancel", async (req, res) => {
+    try {
+      const a = await auth(req);
+      if (a.error) {
+        return res.status(a.error).json({
+          success: false, message: a.message
+        });
+      }
+
+      if (!validUuid(req.params.id)) {
+        throw badRequest("شناسه سفارش معتبر نیست");
+      }
+
+      const result = await db(
+        "rpc/online_shop_manage_order",
+        "POST",
+        {
+          p_order_id: req.params.id,
+          p_actor_user_id: a.user.id,
+          p_actor_role: "customer",
+          p_action: "cancel",
+          p_rejection_reason: null,
+          p_seller_note: null,
+          p_tracking_code: null
+        }
+      );
+
+      if (!result || result.success !== true || !result.order) {
+        throw new Error("order_rpc_invalid_response");
+      }
+
+      return res.json({
+        success: true,
+        order: result.order,
+        stock_restored: result.stock_restored === true,
+        restored_items: result.restored_items || 0,
+        restored_quantity: result.restored_quantity || 0
+      });
+    } catch (error) {
+      return fail(res, error, "لغو سفارش ممکن نشد؛ ممکن است وضعیت سفارش تغییر کرده باشد");
+    }
+  });
+
 };
