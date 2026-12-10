@@ -219,6 +219,15 @@ module.exports = function registerOnlineShop(app, deps) {
       result.description = String(body.description || "").trim().slice(0, 3000);
     }
 
+    // HAMRAH_PRODUCT_SELLER_PHONE_VALIDATION_V1
+    if (!partial || has("seller_phone")) {
+      const sellerPhone = String(body.seller_phone || "").trim();
+      if (sellerPhone.length > 40) {
+        throw badRequest("شماره تماس محصول نباید بیشتر از ۴۰ نویسه باشد");
+      }
+      result.seller_phone = sellerPhone || null;
+    }
+
     if (!partial || has("category")) {
       const category = String(body.category || "").trim().slice(0, 80);
       if (!category) throw badRequest("دسته‌بندی محصول معتبر نیست");
@@ -411,7 +420,7 @@ module.exports = function registerOnlineShop(app, deps) {
       /* HAMRAH_ONLINE_SHOP_PUBLIC_STORE_CONTACT_V1 */
       const offset = Math.max(0, Math.min(10000, Number.parseInt(req.query.offset, 10) || 0));
       let path =
-        "market_products?select=id,store_id,title,description,category,price,original_price,currency,stock,shipping_fee,shipping_method,delivery_min_days,delivery_max_days,photos,videos,created_at,updated_at,store:market_stores!inner(id,store_name,status,phone,country,province,city,address,latitude,longitude)" +
+        "market_products?select=id,store_id,title,description,category,price,original_price,currency,stock,shipping_fee,shipping_method,delivery_min_days,delivery_max_days,photos,videos,seller_phone,created_at,updated_at,store:market_stores!inner(id,store_name,status,phone,country,province,city,address,latitude,longitude)" +
         "&status=eq.published&store.status=eq.approved" +
         "&order=created_at.desc&limit=" + limit + "&offset=" + offset;
 
@@ -450,7 +459,7 @@ module.exports = function registerOnlineShop(app, deps) {
       }
 
       const rows = await db(
-        "market_products?select=id,store_id,title,description,category,price,original_price,currency,stock,shipping_fee,shipping_method,delivery_min_days,delivery_max_days,photos,videos,created_at,updated_at" +
+        "market_products?select=id,store_id,title,description,category,price,original_price,currency,stock,shipping_fee,shipping_method,delivery_min_days,delivery_max_days,photos,videos,seller_phone,created_at,updated_at" +
         "&store_id=eq." + encodeURIComponent(req.params.id) +
         "&status=eq.published&order=created_at.desc&limit=100"
       );
@@ -485,7 +494,7 @@ module.exports = function registerOnlineShop(app, deps) {
       const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.min(1000000, rawOffset)) : 0;
 
       const rows = await db(
-        "market_products?select=id,store_id,title,description,category,price,original_price,currency,stock,shipping_fee,shipping_method,delivery_min_days,delivery_max_days,photos,videos,status,created_at,updated_at" +
+        "market_products?select=id,store_id,title,description,category,price,original_price,currency,stock,shipping_fee,shipping_method,delivery_min_days,delivery_max_days,photos,videos,status,seller_phone,created_at,updated_at" +
         "&store_id=eq." + encodeURIComponent(store.id) +
         "&order=created_at.desc&limit=" + (limit + 1) +
         "&offset=" + offset
@@ -544,6 +553,7 @@ module.exports = function registerOnlineShop(app, deps) {
         shipping_method: item.shipping_method,
         delivery_min_days: item.delivery_min_days,
         delivery_max_days: item.delivery_max_days,
+        seller_phone: item.seller_phone,
         photos: uploadedPhotos,
         videos: uploadedVideos,
         status: item.status
