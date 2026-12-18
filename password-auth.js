@@ -1,6 +1,9 @@
 const crypto = require("crypto");
 const { OAuth2Client } = require("google-auth-library");
-const { smsVerified } = require("./auth-state");
+const {
+  smsVerified,
+  googleLoginVerified
+} = require("./auth-state");
 
 function normalizePhone(value) {
   return String(value || "").replace(/[\s()-]/g, "");
@@ -649,6 +652,582 @@ module.exports = function (app) {
 
 
   // Securely link a verified Google identity to the currently signed-in Arif account.
+
+  // HAMRAH_GOOGLE_LOGIN_ROUTE_V1
+  // Sign in an existing phone-verified HAMRAH account with Google.
+  app.post("/api/auth/google/register", async (req, res) => {
+    let smsKey = "";
+
+    try {
+      const secret = process.env.ARIF_SESSION_SECRET;
+      const base = process.env.SUPABASE_URL;
+      const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+      const clientId = process.env.GOOGLE_WEB_CLIENT_ID;
+
+      if (!secret || Buffer.byteLength(secret) < 32 ||
+          !base || !key || !clientId) {
+        return res.status(503).json({
+          success: false,
+          message: "تنظیمات امن ثبت‌نام گوگل آماده نیست"
+        });
+      }
+
+      const idToken = String(req.body.idToken || "").trim();
+      if (!idToken || idToken.length > 10000) {
+        return res.status(400).json({
+          success: false,
+          message: "توکن گوگل دریافت نشد"
+        });
+      }
+
+      const ticket = await new OAuth2Client(clientId).verifyIdToken({
+        idToken,
+        audience: clientId
+      });
+
+      const google = ticket.getPayload();
+      const email = String(google && google.email || "")
+        .trim().toLowerCase();
+
+      if (!google || !google.sub || google.email_verified !== true ||
+          !validEmail(email)) {
+        return res.status(401).json({
+          success: false,
+          message: "حساب گوگل تأییدشده و معتبر نیست"
+        });
+      }
+
+      const phone = normalizePhone(req.body.phone);
+      const number = phone.replace(/^\+/, "");
+      const firstName = String(req.body.first_name || "").trim().slice(0, 100);
+      const surname = String(req.body.surname || "").trim().slice(0, 100);
+      const username = String(req.body.username || "").trim().slice(0, 50);
+      const country = String(req.body.country || "").trim().slice(0, 100);
+      const dialCode = String(req.body.dial_code || "").trim();
+
+      if (!/^\d{8,15}$/.test(number) ||
+          !firstName || !surname || username.length < 3 ||
+          !country || !/^\+\d{1,4}$/.test(dialCode)) {
+        return res.status(400).json({
+          success: false,
+          message: "نام، نام خانوادگی، نام کاربری، کشور و شماره تلفن را بررسی کنید"
+        });
+      }
+
+      if (!phone.startsWith("+") || phone !== dialCode + number.slice(dialCode.replace("+", "").length)) {
+        return res.status(400).json({
+          success: false,
+          message: "شماره تلفن با پیش‌شماره کشور مطابقت ندارد"
+        });
+      }
+
+      smsKey = number;
+      const smsExpiry = smsVerified.get(smsKey);
+
+      if (!smsExpiry || smsExpiry < Date.now()) {
+        smsVerified.delete(smsKey);
+        return res.status(403).json({
+          success: false,
+          message: "ابتدا شماره تلفن را با پیامک تأیید کنید"
+        });
+      }
+
+      const root = base.replace(/\/$/, "") + "/rest/v1/app_users";
+      const headers = {
+        apikey: key,
+        Authorization: "Bearer " + key,
+        "Content-Type": "application/json"
+      };
+
+      const columns =
+        "id,email,phone,google_sub,first_name,surname,username,country,dial_code,profile_photo_path";
+
+      const emailQuery = new URLSearchParams({
+        select: "id,email",
+        email: "eq." + email,
+        limit: "2"
+      });
+
+      const emailResponse = await fetch(root + "?" + emailQuery, { headers });
+      if (!emailResponse.ok) {
+        throw new Error("GOOGLE_REGISTER_EMAIL_LOOKUP_FAILED");
+      }
+
+      const emailUsers = await emailResponse.json();
+
+      if (emailUsers.length) {
+        return res.status(409).json({
+          success: false,
+          code: "ACCOUNT_EXISTS",
+          message: "این جیمیل قبلاً حساب دارد؛ از گزینه ورود با گوگل استفاده کنید"
+        });
+      }
+
+      const googleQuery = new URLSearchParams({
+        select: "id",
+        google_sub: "eq." + google.sub,
+        limit: "1"
+      });
+
+      const googleResponse = await fetch(root + "?" + googleQuery, { headers });
+      if (!googleResponse.ok) {
+        throw new Error("GOOGLE_REGISTER_IDENTITY_LOOKUP_FAILED");
+      }
+
+      if ((await googleResponse.json()).length) {
+        return res.status(409).json({
+          success: false,
+          message: "این حساب گوگل قبلاً به یک حساب HAMRAH متصل شده است"
+        });
+      }
+
+      const phoneQuery = new URLSearchParams({
+        select: "id,email",
+        phone: "eq.+" + number,
+        limit: "2"
+      });
+
+      const phoneResponse = await fetch(root + "?" + phoneQuery, { headers });
+      if (!phoneResponse.ok) {
+        throw new Error("GOOGLE_REGISTER_PHONE_LOOKUP_FAILED");
+      }
+
+      if ((await phoneResponse.json()).length) {
+        return res.status(409).json({
+          success: false,
+          message: "این شماره تلفن قبلاً به یک حساب متصل شده است"
+        });
+      }
+
+      let profilePhotoPath = "";
+      const photoData = String(req.body.profile_photo_data || "");
+
+      if (photoData) {
+        const photoMatch = photoData.match(
+          /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/
+        );
+
+        if (!photoMatch) {
+          return res.status(400).json({
+            success: false,
+            message: "فرمت عکس پروفایل معتبر نیست"
+          });
+        }
+
+        const photoBuffer = Buffer.from(photoMatch[2], "base64");
+
+        if (!photoBuffer.length || photoBuffer.length > 2 * 1024 * 1024) {
+          return res.status(400).json({
+            success: false,
+            message: "حجم عکس پروفایل بیش از حد مجاز است"
+          });
+        }
+
+        const extension = photoMatch[1] === "jpeg" ? "jpg" : photoMatch[1];
+        profilePhotoPath = "profiles/" + crypto.randomUUID() + "." + extension;
+
+        const uploadUrl = base.replace(/\/$/, "") +
+          "/storage/v1/object/marketplace-media/" +
+          profilePhotoPath.split("/").map(encodeURIComponent).join("/");
+
+        const uploadResponse = await fetch(uploadUrl, {
+          method: "POST",
+          headers: {
+            apikey: key,
+            Authorization: "Bearer " + key,
+            "Content-Type": "image/" + photoMatch[1],
+            "x-upsert": "true"
+          },
+          body: photoBuffer
+        });
+
+        if (!uploadResponse.ok) {
+          const detail = await uploadResponse.text();
+          console.error(
+            "GOOGLE_REGISTER_PHOTO_ERROR:",
+            uploadResponse.status,
+            detail.slice(0, 180)
+          );
+          return res.status(503).json({
+            success: false,
+            message: "بارگذاری عکس پروفایل انجام نشد"
+          });
+        }
+      }
+
+      const userData = {
+        email,
+        phone: "+" + number,
+        email_verified: true,
+        phone_verified: true,
+        google_sub: google.sub,
+        first_name: firstName,
+        surname,
+        username,
+        country,
+        dial_code: dialCode,
+        profile_photo_path: profilePhotoPath || null,
+        password_hash: null
+      };
+
+      const saveQuery = new URLSearchParams({ select: columns });
+      const saved = await fetch(root + "?" + saveQuery, {
+        method: "POST",
+        headers: {
+          ...headers,
+          Prefer: "return=representation"
+        },
+        body: JSON.stringify(userData)
+      });
+
+      if (!saved.ok) {
+        const detail = await saved.text();
+        console.error(
+          "GOOGLE_REGISTER_SAVE_ERROR:",
+          saved.status,
+          detail.slice(0, 200)
+        );
+
+        if (saved.status === 409 || saved.status === 400) {
+          return res.status(409).json({
+            success: false,
+            message: "ایمیل، شماره تلفن یا حساب گوگل قبلاً ثبت شده است"
+          });
+        }
+
+        throw new Error("GOOGLE_REGISTER_SAVE_FAILED");
+      }
+
+      const savedUsers = await saved.json();
+      const user = Array.isArray(savedUsers) ? savedUsers[0] : null;
+
+      if (!user || String(user.email || "").toLowerCase() !== email ||
+          user.google_sub !== google.sub) {
+        throw new Error("GOOGLE_REGISTER_SAVE_NOT_CONFIRMED");
+      }
+
+      smsVerified.delete(smsKey);
+
+      const profilePhotoUrl = await createProfilePhotoUrl(
+        base, key, user.profile_photo_path
+      );
+
+      return res.json({
+        success: true,
+        sessionToken: createSession(email, secret),
+        profile: {
+          email: user.email,
+          phone: user.phone,
+          firstName: user.first_name || "",
+          surname: user.surname || "",
+          name: [user.first_name, user.surname].filter(Boolean).join(" "),
+          username: user.username || "",
+          country: user.country || "",
+          dialCode: user.dial_code || "",
+          profilePhotoPath: user.profile_photo_path || "",
+          profilePhotoUrl,
+          emailVerified: true,
+          phoneVerified: true
+        },
+        message: "ثبت‌نام با گوگل موفق بود"
+      });
+    } catch (err) {
+      console.error(
+        "GOOGLE_REGISTER_ERROR:",
+        String(err.message || err).slice(0, 180)
+      );
+
+      return res.status(503).json({
+        success: false,
+        message: "ثبت‌نام با گوگل انجام نشد؛ دوباره تلاش کنید"
+      });
+    }
+  });
+
+  app.post("/api/auth/google/login", async (req, res) => {
+    try {
+      const secret = process.env.ARIF_SESSION_SECRET;
+      const base = process.env.SUPABASE_URL;
+      const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+      const clientId = process.env.GOOGLE_WEB_CLIENT_ID;
+
+      if (!secret || Buffer.byteLength(secret) < 32 ||
+          !base || !key || !clientId) {
+        return res.status(503).json({
+          success: false,
+          message: "تنظیمات امن ورود گوگل آماده نیست"
+        });
+      }
+
+      const idToken = String(req.body.idToken || "").trim();
+      if (!idToken || idToken.length > 10000) {
+        return res.status(400).json({
+          success: false,
+          message: "توکن گوگل دریافت نشد"
+        });
+      }
+
+      const ticket = await new OAuth2Client(clientId).verifyIdToken({
+        idToken,
+        audience: clientId
+      });
+
+      const google = ticket.getPayload();
+      const email = String(google && google.email || "")
+        .trim().toLowerCase();
+
+      if (!google || !google.sub || google.email_verified !== true ||
+          !validEmail(email)) {
+        return res.status(401).json({
+          success: false,
+          message: "حساب گوگل تأییدشده و معتبر نیست"
+        });
+      }
+
+      const root = base.replace(/\/$/, "") + "/rest/v1/app_users";
+      const headers = {
+        apikey: key,
+        Authorization: "Bearer " + key,
+        "Content-Type": "application/json"
+      };
+
+      const columns =
+        "id,email,phone,email_verified,phone_verified,google_sub," +
+        "first_name,surname,username,country,dial_code,profile_photo_path";
+
+      // First find the exact Google identity.
+      const googleQuery = new URLSearchParams({
+        select: columns,
+        google_sub: "eq." + google.sub,
+        limit: "2"
+      });
+
+      const googleResponse = await fetch(
+        root + "?" + googleQuery, { headers }
+      );
+
+      if (!googleResponse.ok) {
+        throw new Error("GOOGLE_LOGIN_IDENTITY_LOOKUP_FAILED");
+      }
+
+      const googleUsers = await googleResponse.json();
+
+      if (googleUsers.length > 1) {
+        return res.status(409).json({
+          success: false,
+          message: "شناسه گوگل تکراری است؛ با پشتیبانی تماس بگیرید"
+        });
+      }
+
+      let user = googleUsers[0] || null;
+
+      // If not linked yet, find the existing account by verified email.
+      if (!user) {
+        const emailQuery = new URLSearchParams({
+          select: columns,
+          email: "eq." + email,
+          limit: "2"
+        });
+
+        const emailResponse = await fetch(
+          root + "?" + emailQuery, { headers }
+        );
+
+        if (!emailResponse.ok) {
+          throw new Error("GOOGLE_LOGIN_EMAIL_LOOKUP_FAILED");
+        }
+
+        const emailUsers = await emailResponse.json();
+
+        if (emailUsers.length > 1) {
+          return res.status(409).json({
+            success: false,
+            message: "حساب ایمیل تکراری است؛ با پشتیبانی تماس بگیرید"
+          });
+        }
+
+        user = emailUsers[0] || null;
+      }
+
+      if (!user) {
+        return res.status(404).json({
+          success: false,
+          message: "حسابی با این جیمیل پیدا نشد؛ ابتدا ثبت‌نام کنید"
+        });
+      }
+
+      if (String(user.email || "").trim().toLowerCase() !== email) {
+        return res.status(403).json({
+          success: false,
+          message: "جیمیل حساب با حساب گوگل مطابقت ندارد"
+        });
+      }
+
+      // HAMRAH_GOOGLE_LOGIN_PHONE_VERIFY_V1
+      if (user.phone_verified !== true) {
+        const accountId = String(user.id);
+        const proofExpiry = googleLoginVerified.get(accountId);
+
+        if (!proofExpiry || proofExpiry < Date.now()) {
+          googleLoginVerified.delete(accountId);
+          return res.status(403).json({
+            success: false,
+            code: "PHONE_VERIFICATION_REQUIRED",
+            message: "برای ورود به حساب قبلی، ابتدا شماره ثبت‌شده را با پیامک تأیید کنید"
+          });
+        }
+
+        const verifyQuery = new URLSearchParams({
+          id: "eq." + accountId,
+          phone_verified: "not.is.true",
+          select: "id,phone_verified"
+        });
+
+        const savedPhone = await fetch(root + "?" + verifyQuery, {
+          method: "PATCH",
+          headers: {
+            ...headers,
+            Prefer: "return=representation"
+          },
+          body: JSON.stringify({ phone_verified: true })
+        });
+
+        if (!savedPhone.ok) {
+          throw new Error("GOOGLE_LOGIN_PHONE_VERIFY_SAVE_FAILED");
+        }
+
+        const verifiedRows = await savedPhone.json();
+
+        if (!Array.isArray(verifiedRows) || verifiedRows.length !== 1 ||
+            String(verifiedRows[0].id) !== accountId ||
+            verifiedRows[0].phone_verified !== true) {
+          // A concurrent successful verification may already have updated it.
+          const checkQuery = new URLSearchParams({
+            select: "id,phone_verified",
+            id: "eq." + accountId,
+            limit: "1"
+          });
+
+          const checkResponse = await fetch(root + "?" + checkQuery, {
+            headers
+          });
+
+          if (!checkResponse.ok) {
+            throw new Error("GOOGLE_LOGIN_PHONE_VERIFY_CHECK_FAILED");
+          }
+
+          const checkedRows = await checkResponse.json();
+
+          if (!Array.isArray(checkedRows) || checkedRows.length !== 1 ||
+              String(checkedRows[0].id) !== accountId ||
+              checkedRows[0].phone_verified !== true) {
+            throw new Error("GOOGLE_LOGIN_PHONE_VERIFY_NOT_CONFIRMED");
+          }
+        }
+
+        user.phone_verified = true;
+        googleLoginVerified.delete(accountId);
+      }
+
+      if (user.google_sub && user.google_sub !== google.sub) {
+        return res.status(409).json({
+          success: false,
+          message: "این حساب به حساب گوگل دیگری متصل است"
+        });
+      }
+
+      // Check that this Google identity is not assigned elsewhere.
+      const duplicateQuery = new URLSearchParams({
+        select: "id",
+        google_sub: "eq." + google.sub,
+        limit: "2"
+      });
+
+      const duplicateResponse = await fetch(
+        root + "?" + duplicateQuery, { headers }
+      );
+
+      if (!duplicateResponse.ok) {
+        throw new Error("GOOGLE_LOGIN_DUPLICATE_CHECK_FAILED");
+      }
+
+      const duplicates = await duplicateResponse.json();
+
+      if (duplicates.some(row =>
+        String(row.id) !== String(user.id)
+      )) {
+        return res.status(409).json({
+          success: false,
+          message: "این حساب گوگل به حساب دیگری متصل است"
+        });
+      }
+
+      // Link the verified Google identity on first Google login.
+      if (!user.google_sub) {
+        const updateQuery = new URLSearchParams({
+          id: "eq." + user.id,
+          google_sub: "is.null",
+          select: "id,google_sub"
+        });
+
+        const saved = await fetch(root + "?" + updateQuery, {
+          method: "PATCH",
+          headers: {
+            ...headers,
+            Prefer: "return=representation"
+          },
+          body: JSON.stringify({ google_sub: google.sub })
+        });
+
+        if (!saved.ok) {
+          throw new Error("GOOGLE_LOGIN_LINK_SAVE_FAILED");
+        }
+
+        const savedUsers = await saved.json();
+
+        if (!Array.isArray(savedUsers) ||
+            savedUsers.length !== 1 ||
+            String(savedUsers[0].id) !== String(user.id) ||
+            savedUsers[0].google_sub !== google.sub) {
+          throw new Error("GOOGLE_LOGIN_LINK_NOT_CONFIRMED");
+        }
+      }
+
+      const profilePhotoUrl = await createProfilePhotoUrl(
+        base, key, user.profile_photo_path
+      );
+
+      return res.json({
+        success: true,
+        sessionToken: createSession(user.email, secret),
+        profile: {
+          email: user.email,
+          phone: user.phone,
+          firstName: user.first_name || "",
+          surname: user.surname || "",
+          name: [user.first_name, user.surname].filter(Boolean).join(" "),
+          username: user.username || "",
+          country: user.country || "",
+          dialCode: user.dial_code || "",
+          profilePhotoPath: user.profile_photo_path || "",
+          profilePhotoUrl,
+          emailVerified: user.email_verified === true,
+          phoneVerified: true
+        },
+        message: "ورود با گوگل موفق بود"
+      });
+    } catch (err) {
+      console.error(
+        "GOOGLE_LOGIN_ERROR:",
+        String(err.message || err).slice(0, 180)
+      );
+      return res.status(503).json({
+        success: false,
+        message: "ورود با گوگل انجام نشد؛ دوباره تلاش کنید"
+      });
+    }
+  });
+
   app.post("/api/auth/google/link", async (req, res) => {
     try {
       const secret = process.env.ARIF_SESSION_SECRET;

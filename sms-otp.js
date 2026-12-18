@@ -1,5 +1,11 @@
 const crypto = require("crypto");
-const { smsVerified } = require("./auth-state");
+const { OAuth2Client } = require("google-auth-library");
+const {
+  smsVerified,
+  googleLoginVerified
+} = require("./auth-state");
+
+// HAMRAH_GOOGLE_LOGIN_SMS_IMPORT_V1
 
 module.exports = function (app) {
   const codes = new Map();
@@ -14,10 +20,96 @@ module.exports = function (app) {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
   }
 
+  // HAMRAH_GOOGLE_LOGIN_SMS_REQUEST_V1
   app.post("/api/auth/request-sms-otp", async (req, res) => {
     try {
-      const email = String(req.body.email || "").trim().toLowerCase();
-      const phone = normalizePhone(req.body.phone);
+      const purpose = String(req.body.purpose || "").trim();
+      let email = String(req.body.email || "").trim().toLowerCase();
+      let phone = normalizePhone(req.body.phone);
+      let googleUser = null;
+      let googleSub = "";
+
+      if (purpose === "google-login") {
+        const idToken = String(req.body.idToken || "").trim();
+        const clientId = process.env.GOOGLE_WEB_CLIENT_ID;
+        const base = process.env.SUPABASE_URL;
+        const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+        if (!idToken || idToken.length > 10000 ||
+            !clientId || !base || !serviceKey) {
+          return res.status(503).json({
+            success: false,
+            message: "تنظیمات تأیید ورود گوگل آماده نیست"
+          });
+        }
+
+        const ticket = await new OAuth2Client(clientId).verifyIdToken({
+          idToken,
+          audience: clientId
+        });
+        const google = ticket.getPayload();
+        email = String(google && google.email || "").trim().toLowerCase();
+
+        if (!google || !google.sub || google.email_verified !== true ||
+            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          return res.status(401).json({
+            success: false,
+            message: "حساب گوگل معتبر یا تأییدشده نیست"
+          });
+        }
+
+        const root = base.replace(/\/$/, "") + "/rest/v1/app_users";
+        const query = new URLSearchParams({
+          select: "id,email,phone,phone_verified,google_sub",
+          email: "eq." + email,
+          limit: "2"
+        });
+        const lookup = await fetch(root + "?" + query, {
+          headers: {
+            apikey: serviceKey,
+            Authorization: "Bearer " + serviceKey
+          }
+        });
+
+        if (!lookup.ok) throw new Error("GOOGLE_SMS_ACCOUNT_LOOKUP_FAILED");
+
+        const users = await lookup.json();
+        if (!Array.isArray(users) || users.length !== 1) {
+          return res.status(users.length > 1 ? 409 : 404).json({
+            success: false,
+            message: users.length > 1
+              ? "حساب ایمیل تکراری است؛ با پشتیبانی تماس بگیرید"
+              : "حساب HAMRAH پیدا نشد"
+          });
+        }
+
+        googleUser = users[0];
+        googleSub = google.sub;
+
+        if (googleUser.google_sub &&
+            googleUser.google_sub !== googleSub) {
+          return res.status(409).json({
+            success: false,
+            message: "این حساب به حساب گوگل دیگری متصل است"
+          });
+        }
+
+        if (googleUser.phone_verified === true) {
+          return res.status(409).json({
+            success: false,
+            code: "PHONE_ALREADY_VERIFIED",
+            message: "شماره این حساب قبلاً تأیید شده است؛ دوباره ورود کنید"
+          });
+        }
+
+        phone = normalizePhone(googleUser.phone);
+      } else if (purpose) {
+        return res.status(400).json({
+          success: false,
+          message: "هدف درخواست پیامک نامعتبر است"
+        });
+      }
+
       const number = phone.replace(/^\+/, "");
 
       if (!/^\d{8,15}$/.test(number)) {
@@ -253,13 +345,18 @@ module.exports = function (app) {
         }
       }
 
-      codes.set(key, {
-        hash: crypto.createHash("sha256").update(code).digest("hex"),
-        email,
-        number,
-        expires: now + 300000,
-        tries: 0
-      });
+      codes.set(
+        googleUser ? "google-login:" + googleUser.id : key,
+        {
+          hash: crypto.createHash("sha256").update(code).digest("hex"),
+          email,
+          number,
+          accountId: googleUser ? String(googleUser.id) : "",
+          googleSub,
+          expires: now + 300000,
+          tries: 0
+        }
+      );
 
       requests.set(key, now);
       requests.set("ip:" + ip, {
@@ -282,43 +379,187 @@ module.exports = function (app) {
     }
   });
 
-  app.post("/api/auth/verify-sms-otp", (req, res) => {
-    const email = String(req.body.email || "").trim().toLowerCase();
-    const phone = normalizePhone(req.body.phone);
-    const number = phone.replace(/^\+/, "");
-    const code = String(req.body.code || "");
-    const key = number;
-    const entry = codes.get(key);
+  // HAMRAH_GOOGLE_LOGIN_SMS_VERIFY_V1
+  app.post("/api/auth/verify-sms-otp", async (req, res) => {
+    try {
+      const purpose = String(req.body.purpose || "").trim();
+      const phone = normalizePhone(req.body.phone);
+      const number = phone.replace(/^\+/, "");
+      const code = String(req.body.code || "");
 
-    if (!/^\d{8,15}$/.test(number) ||
-        !entry || entry.expires < Date.now() || entry.tries >= 5) {
+      if ((!purpose && !/^\d{8,15}$/.test(number)) || !/^\d{6}$/.test(code)) {
+        return res.status(400).json({
+          success: false,
+          message: "شماره تلفن یا کد پیامک نامعتبر است"
+        });
+      }
+
+      if (purpose === "google-login") {
+        const idToken = String(req.body.idToken || "").trim();
+        const clientId = process.env.GOOGLE_WEB_CLIENT_ID;
+        const base = process.env.SUPABASE_URL;
+        const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+        if (!idToken || idToken.length > 10000 ||
+            !clientId || !base || !serviceKey) {
+          return res.status(503).json({
+            success: false,
+            message: "تنظیمات تأیید ورود گوگل آماده نیست"
+          });
+        }
+
+        const ticket = await new OAuth2Client(clientId).verifyIdToken({
+          idToken,
+          audience: clientId
+        });
+        const google = ticket.getPayload();
+        const email = String(google && google.email || "")
+          .trim().toLowerCase();
+
+        if (!google || !google.sub || google.email_verified !== true ||
+            !validEmail(email)) {
+          return res.status(401).json({
+            success: false,
+            message: "حساب گوگل معتبر یا تأییدشده نیست"
+          });
+        }
+
+        const root = base.replace(/\/$/, "") + "/rest/v1/app_users";
+        const query = new URLSearchParams({
+          select: "id,email,phone,phone_verified,google_sub",
+          email: "eq." + email,
+          limit: "2"
+        });
+
+        const lookup = await fetch(root + "?" + query, {
+          headers: {
+            apikey: serviceKey,
+            Authorization: "Bearer " + serviceKey
+          }
+        });
+
+        if (!lookup.ok) {
+          throw new Error("GOOGLE_SMS_VERIFY_ACCOUNT_LOOKUP_FAILED");
+        }
+
+        const users = await lookup.json();
+
+        if (!Array.isArray(users) || users.length !== 1) {
+          return res.status(409).json({
+            success: false,
+            message: "حساب HAMRAH یکتا پیدا نشد"
+          });
+        }
+
+        const user = users[0];
+        const accountId = String(user.id);
+        const key = "google-login:" + accountId;
+        const entry = codes.get(key);
+        const accountNumber = normalizePhone(user.phone).replace(/^\+/, "");
+
+        if (!/^\d{8,15}$/.test(accountNumber) ||
+            !entry || entry.accountId !== accountId ||
+            entry.googleSub !== google.sub ||
+            entry.email !== email ||
+            entry.number !== accountNumber ||
+            entry.expires < Date.now() || entry.tries >= 5) {
+          if (entry && (entry.expires < Date.now() || entry.tries >= 5)) {
+            codes.delete(key);
+          }
+          return res.status(400).json({
+            success: false,
+            message: "کد پیامک نامعتبر، منقضی یا متعلق به این حساب نیست"
+          });
+        }
+
+        if (user.phone_verified === true) {
+          codes.delete(key);
+          return res.status(409).json({
+            success: false,
+            code: "PHONE_ALREADY_VERIFIED",
+            message: "شماره این حساب قبلاً تأیید شده است؛ دوباره ورود کنید"
+          });
+        }
+
+        if (user.google_sub && user.google_sub !== google.sub) {
+          return res.status(409).json({
+            success: false,
+            message: "این حساب به حساب گوگل دیگری متصل است"
+          });
+        }
+
+        entry.tries++;
+
+        const supplied = crypto.createHash("sha256")
+          .update(code).digest();
+        const expected = Buffer.from(entry.hash, "hex");
+
+        if (!crypto.timingSafeEqual(supplied, expected)) {
+          if (entry.tries >= 5) codes.delete(key);
+          return res.status(400).json({
+            success: false,
+            message: "کد پیامک اشتباه است"
+          });
+        }
+
+        codes.delete(key);
+        googleLoginVerified.set(accountId, Date.now() + 10 * 60 * 1000);
+
+        return res.json({
+          success: true,
+          verified: true,
+          message: "شماره تلفن حساب تأیید شد؛ اکنون ورود با گوگل را ادامه دهید"
+        });
+      }
+
+      if (purpose) {
+        return res.status(400).json({
+          success: false,
+          message: "هدف درخواست پیامک نامعتبر است"
+        });
+      }
+
+      // Existing normal SMS verification flow.
+      const key = number;
+      const entry = codes.get(key);
+
+      if (!entry || entry.expires < Date.now() || entry.tries >= 5) {
+        codes.delete(key);
+        return res.status(400).json({
+          success: false,
+          message: "کد پیامک نامعتبر یا منقضی شده است"
+        });
+      }
+
+      entry.tries++;
+
+      const supplied = crypto.createHash("sha256").update(code).digest();
+      const expected = Buffer.from(entry.hash, "hex");
+
+      if (!crypto.timingSafeEqual(supplied, expected)) {
+        return res.status(400).json({
+          success: false,
+          message: "کد پیامک اشتباه است"
+        });
+      }
+
       codes.delete(key);
-      return res.status(400).json({
+      smsVerified.set(key, Date.now() + 10 * 60 * 1000);
+
+      return res.json({
+        success: true,
+        verified: true,
+        message: "شماره تلفن تأیید شد"
+      });
+    } catch (err) {
+      console.error(
+        "SMS_OTP_VERIFY_ERROR:",
+        String(err.message || err).slice(0, 150)
+      );
+      return res.status(502).json({
         success: false,
-        message: "کد پیامک نامعتبر یا منقضی شده است"
+        message: "بررسی کد پیامک ناموفق بود"
       });
     }
-
-    entry.tries++;
-
-    const supplied = crypto.createHash("sha256").update(code).digest();
-    const expected = Buffer.from(entry.hash, "hex");
-
-    if (!/^\d{6}$/.test(code) ||
-        !crypto.timingSafeEqual(supplied, expected)) {
-      return res.status(400).json({
-        success: false,
-        message: "کد پیامک اشتباه است"
-      });
-    }
-
-    codes.delete(key);
-    smsVerified.set(key, Date.now() + 10 * 60 * 1000);
-
-    return res.json({
-      success: true,
-      verified: true,
-      message: "شماره تلفن تأیید شد"
-    });
   });
 };
