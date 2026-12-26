@@ -1559,7 +1559,7 @@ app.post("/api/marketplace/ads/:id/report", async (req, res) => {
   if (!session) return res.status(401).json({ success: false, message: "ابتدا وارد حساب شوید" });
   const reason = String(req.body?.reason || "");
   const adId = String(req.params.id || "");
-  if (!["scam","wrong_price","wrong_info","duplicate","other"].includes(reason) || !/^[0-9a-zA-Z-]{1,64}$/.test(adId))
+  if (!["scam","wrong_price","wrong_info","duplicate","other","illegal","wrong_category","unavailable"].includes(reason) || !/^[0-9a-zA-Z-]{1,64}$/.test(adId))
     return res.status(400).json({ success: false, message: "گزارش معتبر نیست" });
   try {
     const { base, key } = marketConfig();
@@ -1586,7 +1586,7 @@ app.get("/admin/ad-reports", async (req, res) => {
     const r = await fetch(base + "/rest/v1/ad_reports?order=created_at.desc&limit=200", { headers: { apikey: key, Authorization: "Bearer " + key } });
     if (!r.ok) throw new Error("read_" + r.status);
     const esc = v => String(v ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-    const names = { scam: "کلاهبرداری", wrong_price: "قیمت اشتباه", wrong_info: "اطلاعات اشتباه", duplicate: "تکراری", other: "سایر" };
+    const names = { scam: "کلاهبرداری", wrong_price: "قیمت اشتباه", wrong_info: "اطلاعات اشتباه", duplicate: "تکراری", other: "سایر", illegal: "غیرقانونی یا غیراخلاقی", wrong_category: "دسته‌بندی اشتباه", unavailable: "ناموجود یا پاسخ نمی‌دهد" };
     const rows = (await r.json()).map(x => "<tr><td>" + [x.ad_id, names[x.reason], x.details, x.reporter_id, x.created_at].map(esc).join("</td><td>") + "</td></tr>").join("");
     res.send('<meta charset="utf-8"><meta name="viewport" content="width=device-width"><body dir="rtl"><h2>گزارش‌های آگهی</h2><table border="1" cellpadding="6"><tr><th>آگهی</th><th>دلیل</th><th>توضیح</th><th>کاربر</th><th>زمان</th></tr>' + rows + "</table>");
   } catch (e) {
