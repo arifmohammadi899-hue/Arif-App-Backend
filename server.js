@@ -61,7 +61,7 @@ app.use((req, res, next) => {
   next();
 });
 const adminAuth = require("./admin-auth");
-app.use(express.json({ limit: "45mb" }));
+app.use(express.json({ limit: "105mb" }));
 
 const fs = require("fs");
 const ORDERS_FILE = "./orders.json";
@@ -1476,10 +1476,10 @@ async function marketUploadMedia(base, key, userId, dataUrl, kind) {
   const mime = match[1];
   const buffer = Buffer.from(match[2], "base64");
   const isVideo = mime.startsWith("video/");
-  const maxBytes = isVideo ? 20000000 : 2500000;
+  const maxBytes = isVideo ? 20000000 : 7000000;
 
   if (!buffer.length || buffer.length > maxBytes) {
-    throw new Error(isVideo ? "حجم ویدیو باید حداکثر ۲۰ مگابایت باشد" : "حجم هر عکس باید حداکثر ۲٫۵ مگابایت باشد");
+    throw new Error(isVideo ? "حجم ویدیو باید حداکثر ۲۰ مگابایت باشد" : "حجم هر عکس باید حداکثر ۷ مگابایت باشد");
   }
 
   const ext = ({
@@ -1553,6 +1553,47 @@ async function marketDeleteUploadedMedia(base, key, paths) {
   } catch (_) {}
 }
 
+/* AD_REPORT_V1 */
+app.post("/api/marketplace/ads/:id/report", async (req, res) => {
+  const session = marketSession(req);
+  if (!session) return res.status(401).json({ success: false, message: "ابتدا وارد حساب شوید" });
+  const reason = String(req.body?.reason || "");
+  const adId = String(req.params.id || "");
+  if (!["scam","wrong_price","wrong_info","duplicate","other"].includes(reason) || !/^[0-9a-zA-Z-]{1,64}$/.test(adId))
+    return res.status(400).json({ success: false, message: "گزارش معتبر نیست" });
+  try {
+    const { base, key } = marketConfig();
+    const me = await marketUser(session.email);
+    if (!me) return res.status(404).json({ success: false, message: "حساب پیدا نشد" });
+    const r = await fetch(base + "/rest/v1/ad_reports", {
+      method: "POST",
+      headers: { apikey: key, Authorization: "Bearer " + key, "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify({ ad_id: adId, reporter_id: String(me.id), reason, details: String(req.body?.details || "").slice(0, 1000) || null })
+    });
+    if (!r.ok && r.status !== 409) throw new Error("insert_" + r.status);
+    res.json({ success: true, message: "گزارش ثبت شد" });
+  } catch (e) {
+    console.error("AD_REPORT_ERROR:", e.message);
+    res.status(503).json({ success: false, message: "ثبت گزارش ناموفق بود" });
+  }
+});
+
+app.get("/admin/ad-reports", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!adminAuth.isAdmin(req)) return res.redirect("/admin/login");
+  try {
+    const { base, key } = marketConfig();
+    const r = await fetch(base + "/rest/v1/ad_reports?order=created_at.desc&limit=200", { headers: { apikey: key, Authorization: "Bearer " + key } });
+    if (!r.ok) throw new Error("read_" + r.status);
+    const esc = v => String(v ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    const names = { scam: "کلاهبرداری", wrong_price: "قیمت اشتباه", wrong_info: "اطلاعات اشتباه", duplicate: "تکراری", other: "سایر" };
+    const rows = (await r.json()).map(x => "<tr><td>" + [x.ad_id, names[x.reason], x.details, x.reporter_id, x.created_at].map(esc).join("</td><td>") + "</td></tr>").join("");
+    res.send('<meta charset="utf-8"><meta name="viewport" content="width=device-width"><body dir="rtl"><h2>گزارش‌های آگهی</h2><table border="1" cellpadding="6"><tr><th>آگهی</th><th>دلیل</th><th>توضیح</th><th>کاربر</th><th>زمان</th></tr>' + rows + "</table>");
+  } catch (e) {
+    res.status(503).send("خطا در دریافت گزارش‌ها");
+  }
+});
+
 app.get("/api/marketplace/ads", async (req, res) => {
   try {
     const { base, key } = marketConfig();
@@ -1625,11 +1666,11 @@ app.post("/api/marketplace/ads", async (req, res) => {
       ))) {
     return res.status(400).json({ success: false, message: "موقعیت مکانی معتبر نیست" });
   }
-  if (photos.length > 4) {
-    return res.status(400).json({ success: false, message: "حداکثر ۴ عکس انتخاب کنید" });
+  if (photos.length > 7) {
+    return res.status(400).json({ success: false, message: "حداکثر ۷ عکس انتخاب کنید" });
   }
   const totalEncoded = photos.reduce((sum, item) => sum + String(item || "").length, 0) + video.length;
-  if (totalEncoded > 43000000) {
+  if (totalEncoded > 95000000) {
     return res.status(413).json({ success: false, message: "حجم مجموع عکس‌ها و ویدیو زیاد است؛ فایل‌های کوچک‌تری انتخاب کنید" });
   }
 
