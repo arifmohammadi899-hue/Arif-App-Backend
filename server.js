@@ -64,6 +64,9 @@ app.use((req, res, next) => {
 const adminAuth = require("./admin-auth");
 app.use(express.json({ limit: "105mb" }));
 
+
+
+
 const fs = require("fs");
 const ORDERS_FILE = "./orders.json";
 const orders = fs.existsSync(ORDERS_FILE) ? JSON.parse(fs.readFileSync(ORDERS_FILE, "utf8")) : [];
@@ -590,7 +593,7 @@ app.get("/admin", async (req, res) => {
       || String(user.username || "نام ثبت نشده");
     const phone = String(user.phone || "شماره ثبت نشده");
     return `
-    <tr>
+    <tr data-user-search="${escapeHtml([fullName, phone, user.username || ""].join(" ").toLocaleLowerCase())}">
       <td><strong>${escapeHtml(fullName)}</strong><br><small>${escapeHtml(phone)}</small></td>
       <td>${escapeHtml(user.created_at || "")}</td>
     </tr>
@@ -680,40 +683,1095 @@ app.get("/admin", async (req, res) => {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>پنل مدیریت Arif App</title>
 <style>
-body{font-family:Arial,sans-serif;background:#f5f5f5;padding:20px}
-h1{text-align:center}
-table{width:100%;border-collapse:collapse;background:white}
-th,td{border:1px solid #ddd;padding:10px;text-align:center}
-th{background:#222;color:white}
-input,select,button{padding:7px;margin:3px}
-button{cursor:pointer}
-.balance-result{display:block}
+
+body{
+  font-family:Arial,Tahoma,sans-serif;
+  background:#f3f6fb;
+  color:#142033;
+  padding:0;
+  margin:0;
+  overflow-x:hidden;
+  line-height:1.8
+}
+body>h1{
+  margin:0 0 22px;
+  padding:24px 18px;
+  color:#fff;
+  text-align:center;
+  font-size:25px;
+  background:linear-gradient(115deg,#003b3c,#005d58,#007d69);
+  border-radius:0 0 24px 24px;
+  box-shadow:0 5px 18px #003b3c20
+}
+h2{
+  color:#102d38;
+  font-size:19px;
+  margin:30px 16px 10px;
+  padding-right:12px;
+  border-right:4px solid #009b7c
+}
+p{color:#64748b;margin:8px 18px}
+table{
+  display:block;
+  width:calc(100% - 32px);
+  margin:12px 16px 28px;
+  overflow-x:auto;
+  border-collapse:separate;
+  border-spacing:0;
+  white-space:nowrap;
+  background:#fff;
+  border:1px solid #dce5ef;
+  border-radius:15px;
+  box-shadow:0 3px 12px #172b4d0b
+}
+th,td{
+  border:0;
+  border-bottom:1px solid #e6edf5;
+  padding:13px 12px;
+  text-align:center;
+  font-size:13px
+}
+th{
+  background:#eaf0f7;
+  color:#203449;
+  font-weight:700;
+  position:sticky;
+  top:0
+}
+td{color:#26364a}
+tr:last-child td{border-bottom:0}
+tr:hover td{background:#f7fbff}
+button{
+  cursor:pointer;
+  border:0;
+  border-radius:9px;
+  padding:9px 14px;
+  margin:4px;
+  background:#007e69;
+  color:#fff;
+  font-weight:700;
+  transition:filter .15s,transform .15s
+}
+button:hover{filter:brightness(1.08)}
+button:disabled{opacity:.55;cursor:wait}
+input,select{
+  padding:10px 12px;
+  margin:4px;
+  border:1px solid #d4dfeb;
+  border-radius:9px;
+  background:#fff;
+  color:#142033
+}
+.balance-result{display:block;color:#087e61;font-size:12px}
 [hidden]{display:none!important}
-#admin-chat-list>div{background:#fff;border:1px solid #ddd;border-radius:12px;padding:14px;margin:10px 0}
-#admin-chat-list button,#admin-chat-back{border:0;border-radius:8px;padding:10px 16px;background:#168b70;color:#fff}
-#admin-chat-detail{position:fixed;inset:0;z-index:9999;overflow-y:auto;background:#f3f5f6;padding:18px;box-sizing:border-box}
+.admin-overview{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:12px;
+  margin:16px 16px 22px
+}
+.admin-stat{
+  min-width:0;
+  padding:17px 10px;
+  text-align:center;
+  background:#fff;
+  border:1px solid #dce5ef;
+  border-radius:17px;
+  box-shadow:0 4px 14px #172b4d0b
+}
+.admin-stat strong{
+  display:block;
+  color:#102c40;
+  font-size:27px;
+  line-height:1.5
+}
+.admin-stat span{font-size:12px;color:#64748b}
+.admin-stat.pending strong{color:#e99a16}
+.admin-stat.total strong{color:#2471dc}
+.admin-stat.orders strong{color:#079b70}
+.admin-shortcuts{
+  display:flex;
+  gap:8px;
+  padding:4px 16px 12px;
+  overflow-x:auto
+}
+.admin-shortcuts a{
+  flex:0 0 auto;
+  text-decoration:none;
+  color:#075e53;
+  background:#e0f5ef;
+  border:1px solid #c5e9df;
+  border-radius:12px;
+  padding:9px 14px;
+  font-size:13px;
+  font-weight:700
+}
+
+/* HAMRAH_ADMIN_USER_CARDS_V1 */
+.admin-user-tools{
+  padding:12px;
+  background:#fff;
+  border:1px solid #e1e9e7;
+  border-radius:14px;
+}
+#admin-user-search{
+  box-sizing:border-box;
+  min-height:44px;
+  border:1px solid #cbd9d5;
+  border-radius:11px;
+}
+#admin-user-count{
+  color:#087e69;
+  font-size:12px;
+  font-weight:700;
+}
+.admin-user-table-wrap{
+  margin:0 16px;
+  overflow-x:auto;
+  border:1px solid #dce8e3;
+  border-radius:15px;
+  background:#fff;
+}
+#admin-user-table{
+  width:100%;
+  border-collapse:collapse;
+  margin:0;
+}
+#admin-user-table th{
+  background:#edf7f3;
+  color:#24584d;
+  font-weight:700;
+  padding:13px;
+}
+#admin-user-table td{
+  padding:13px;
+  border-bottom:1px solid #edf1ef;
+}
+#admin-user-table tbody tr:last-child td{
+  border-bottom:0;
+}
+#admin-user-table td strong{
+  color:#183d35;
+  font-size:14px;
+}
+#admin-user-table td small{
+  display:inline-block;
+  margin-top:5px;
+  color:#647b74;
+  direction:ltr;
+  unicode-bidi:plaintext;
+}
+#admin-user-table td:nth-child(2){
+  color:#647b74;
+  font-size:12px;
+}
+.admin-user-pagination button{
+  border:0;
+  border-radius:10px;
+  background:#087e69;
+  color:#fff;
+  padding:10px 16px;
+}
+.admin-user-pagination button:disabled{
+  background:#aabbb5;
+}
+@media(max-width:600px){
+  .admin-user-table-wrap{
+    border:0;
+    background:transparent;
+    overflow:visible;
+  }
+  #admin-user-table,
+  #admin-user-table tbody{
+    display:block;
+    width:100%;
+  }
+  #admin-user-table thead{
+    display:none;
+  }
+  #admin-user-table tbody tr{
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    gap:5px;
+    margin:9px 0;
+    padding:12px 14px;
+    background:#fff;
+    border:1px solid #dce8e3;
+    border-radius:14px;
+    box-shadow:0 3px 10px #173b2d0a;
+  }
+  #admin-user-table tbody td{
+    display:block;
+    padding:3px 0;
+    border:0;
+  }
+  #admin-user-table td:nth-child(2){
+    padding-top:7px;
+    border-top:1px solid #edf1ef;
+  }
+}
+#admin-chat-list>div{
+  background:#fff;
+  border:1px solid #dce5ef;
+  border-radius:14px;
+  padding:14px;
+  margin:10px 16px;
+  box-shadow:0 3px 12px #172b4d0b
+}
+#admin-chat-list button,#admin-chat-back{
+  border:0;
+  border-radius:9px;
+  padding:10px 16px;
+  background:#087e69;
+  color:#fff
+}
+#admin-chat-detail{
+  position:fixed;
+  inset:0;
+  z-index:9999;
+  overflow-y:auto;
+  background:#f3f6fb;
+  padding:18px;
+  box-sizing:border-box
+}
 #admin-chat-detail h3{margin:18px 0}
-#admin-chat-messages{max-width:900px;margin:16px auto;padding-bottom:30px}
-.admin-chat-message{max-width:78%;padding:11px 14px;margin:10px 0;border-radius:14px;box-shadow:0 1px 2px #0001;overflow-wrap:anywhere}
-.admin-chat-message.outgoing{margin-right:auto;background:#d9fdd3;border-bottom-right-radius:4px}
-.admin-chat-message.incoming{margin-left:auto;background:#fff;border-bottom-left-radius:4px}
-.admin-chat-message small{display:block;color:#52605b;font-size:12px;margin-bottom:7px}
-.admin-chat-message time{display:block;color:#68736f;font-size:11px;text-align:left;margin-top:8px}
-.admin-chat-message img{display:block;max-width:100%;max-height:420px;object-fit:contain;border-radius:9px;margin-top:8px}
-@media(max-width:600px){#admin-chat-detail{padding:12px}.admin-chat-message{max-width:90%}}
+#admin-chat-messages{
+  max-width:900px;
+  margin:16px auto;
+  padding-bottom:30px
+}
+.admin-chat-message{
+  max-width:78%;
+  padding:11px 14px;
+  margin:10px 0;
+  border-radius:14px;
+  box-shadow:0 1px 5px #0001;
+  overflow-wrap:anywhere
+}
+.admin-chat-message.outgoing{
+  margin-right:auto;
+  background:#d9f7e9;
+  border-bottom-right-radius:4px
+}
+.admin-chat-message.incoming{
+  margin-left:auto;
+  background:#fff;
+  border-bottom-left-radius:4px
+}
+.admin-chat-message small{
+  display:block;
+  color:#52605b;
+  font-size:12px;
+  margin-bottom:7px
+}
+.admin-chat-message time{
+  display:block;
+  color:#68736f;
+  font-size:11px;
+  text-align:left;
+  margin-top:8px
+}
+.admin-chat-message img{
+  display:block;
+  max-width:100%;
+  max-height:420px;
+  object-fit:contain;
+  border-radius:9px;
+  margin-top:8px
+}
+#market-store-list>section,
+#admin-reports-list>article{
+  background:#fff!important;
+  border:1px solid #dce5ef!important;
+  border-radius:15px!important;
+  padding:16px!important;
+  margin:12px 16px!important;
+  box-shadow:0 3px 12px #172b4d0b
+}
+@media(max-width:600px){
+  body>h1{font-size:22px;padding:20px 12px}
+  .admin-overview{gap:7px;margin:12px 10px 18px}
+  .admin-stat{padding:12px 5px;border-radius:13px}
+  .admin-stat strong{font-size:23px}
+  .admin-stat span{font-size:11px}
+  h2{font-size:17px;margin:25px 12px 8px}
+  p{font-size:13px;margin:8px 13px}
+  table{width:calc(100% - 20px);margin:10px}
+  th,td{padding:11px 9px;font-size:12px}
+  .admin-shortcuts{padding-right:10px;padding-left:10px}
+  #admin-chat-detail{padding:12px}
+  .admin-chat-message{max-width:90%}
+}
+
+/* HAMRAH_ADMIN_OVERVIEW_POLISH_V1 */
+.admin-overview{
+  gap:12px;
+  margin:18px 16px 22px;
+}
+.admin-stat{
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  justify-content:center;
+  min-height:104px;
+  box-sizing:border-box;
+  overflow:hidden;
+  padding:18px 12px;
+  border:1px solid #e1e9e7;
+  border-radius:18px;
+  background:linear-gradient(180deg,#ffffff 0%,#f9fcfb 100%);
+  box-shadow:0 5px 16px rgba(20,55,45,.07);
+}
+.admin-stat::before{
+  content:"";
+  position:absolute;
+  top:0;
+  right:0;
+  left:0;
+  height:4px;
+  background:#2471dc;
+}
+.admin-stat.total::before{background:#2471dc}
+.admin-stat.orders::before{background:#079b70}
+.admin-stat.pending::before{background:#e99a16}
+.admin-stat strong{
+  font-size:29px;
+  line-height:1.55;
+  font-weight:800;
+}
+.admin-stat span{
+  margin-top:3px;
+  color:#60736e;
+  font-size:12px;
+  line-height:1.7;
+  font-weight:600;
+}
+.admin-shortcuts{
+  gap:9px;
+  padding-top:5px;
+  padding-bottom:14px;
+  scrollbar-width:none;
+}
+.admin-shortcuts::-webkit-scrollbar{display:none}
+.admin-shortcuts a{
+  border-radius:13px;
+  padding:10px 15px;
+  transition:background .2s ease;
+}
+@media(max-width:600px){
+  .admin-overview{
+    grid-template-columns:repeat(3,minmax(0,1fr));
+    gap:8px;
+    margin:13px 10px 18px;
+  }
+  .admin-stat{
+    min-height:88px;
+    padding:13px 4px 11px;
+    border-radius:14px;
+  }
+  .admin-stat::before{height:3px}
+  .admin-stat strong{
+    font-size:21px;
+    line-height:1.6;
+  }
+  .admin-stat span{
+    margin-top:2px;
+    font-size:10px;
+    line-height:1.7;
+  }
+  .admin-shortcuts{
+    gap:7px;
+    padding-top:4px;
+    padding-bottom:12px;
+  }
+  .admin-shortcuts a{
+    padding:9px 12px;
+    font-size:12px;
+  }
+}
+
+
+/* HAMRAH_ADMIN_PLANS_DESIGN_CSS_V1 */
+.admin-plans{
+  margin:18px 16px 26px;
+  padding:18px;
+  background:#fff;
+  border:1px solid #dce8e3;
+  border-radius:20px;
+  box-shadow:0 5px 18px rgba(20,55,45,.06);
+}
+.admin-plans-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:12px;
+  margin-bottom:16px;
+}
+.admin-plans-head h2{
+  margin:0;
+  padding:0;
+  border:0;
+  color:#173d35;
+  font-size:19px;
+}
+.admin-plans-head p{
+  margin:4px 0 0;
+  color:#71817c;
+  font-size:12px;
+}
+.admin-plans-add{
+  margin:0;
+  padding:10px 16px;
+  border-radius:11px;
+  background:#087e69;
+  color:#fff;
+}
+.admin-plans-add:disabled{
+  opacity:.65;
+  cursor:not-allowed;
+}
+.admin-plans-stats{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:10px;
+  margin:14px 0 18px;
+}
+.admin-plans-stat{
+  min-width:0;
+  padding:14px 10px;
+  text-align:center;
+  background:#f6faf8;
+  border:1px solid #e2ece7;
+  border-radius:14px;
+}
+.admin-plans-stat strong{
+  display:block;
+  color:#087e69;
+  font-size:24px;
+  line-height:1.6;
+}
+.admin-plans-stat span{
+  color:#647b73;
+  font-size:12px;
+}
+.admin-plans-filters{
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  margin:12px 0;
+}
+.admin-plans-filter{
+  padding:7px 13px;
+  color:#47645a;
+  background:#f3f7f5;
+  border:1px solid #e0eae5;
+  border-radius:20px;
+  font-size:12px;
+  font-weight:700;
+}
+.admin-plans-filter.active{
+  color:#fff;
+  background:#087e69;
+  border-color:#087e69;
+}
+.admin-plans-table-wrap{
+  overflow-x:auto;
+  border:1px solid #e1ebe6;
+  border-radius:13px;
+}
+#admin-plans-table{
+  width:100%;
+  min-width:650px;
+  margin:0;
+  border:0;
+  border-radius:0;
+  box-shadow:none;
+  border-spacing:0;
+}
+#admin-plans-table th{
+  padding:12px 10px;
+  color:#315b4e;
+  background:#edf7f2;
+  font-size:12px;
+}
+#admin-plans-table td{
+  padding:18px 10px;
+  color:#788982;
+  font-size:12px;
+}
+.admin-plans-empty{
+  text-align:center;
+  color:#82918b;
+}
+@media(max-width:600px){
+  .admin-plans{
+    margin:14px 10px 22px;
+    padding:13px 10px;
+    border-radius:16px;
+  }
+  .admin-plans-head h2{font-size:17px}
+  .admin-plans-add{width:100%}
+  .admin-plans-stats{gap:7px}
+  .admin-plans-stat{padding:11px 4px}
+  .admin-plans-stat strong{font-size:20px}
+  .admin-plans-stat span{font-size:10px}
+  .admin-plans-filter{padding:7px 10px;font-size:11px}
+}
+/* END HAMRAH_ADMIN_PLANS_DESIGN_CSS_V1 */
+
+
+/* HAMRAH_ADMIN_APP_REDESIGN_CSS_V1 */
+.admin-app-shell{width:min(100%,1100px);margin:0 auto;padding:0 0 32px;box-sizing:border-box}
+.admin-page{width:100%;box-sizing:border-box}
+.admin-page[hidden]{display:none!important}
+.admin-dashboard-head{margin:18px 16px 14px;padding:18px;background:#fff;border:1px solid #e1e9e7;border-radius:18px;box-shadow:0 4px 16px rgba(20,55,45,.05)}
+.admin-dashboard-head h2{margin:0;padding:0;border:0;color:#173d35;font-size:19px}
+.admin-dashboard-head p{margin:5px 0 0;color:#71817c;font-size:13px}
+.admin-dashboard-search{display:block;width:calc(100% - 32px);box-sizing:border-box;margin:12px 16px 18px;padding:13px 15px;border:1px solid #d5e3dd;border-radius:13px;background:#fff;font:inherit;outline:none}
+.admin-dashboard-search:focus{border-color:#07866d;box-shadow:0 0 0 3px rgba(7,134,109,.09)}
+.admin-section-title{margin:22px 16px 10px;color:#31574d;font-size:14px;font-weight:800}
+.admin-dashboard-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0 16px 22px}
+.admin-dashboard-card{display:flex;align-items:center;gap:12px;min-width:0;min-height:88px;box-sizing:border-box;padding:14px;color:#173d35;text-align:right;text-decoration:none;background:#fff;border:1px solid #e0eae5;border-radius:16px;box-shadow:0 3px 12px rgba(20,55,45,.045);transition:border-color .15s,background .15s,transform .15s}
+.admin-dashboard-card:hover{background:#f7fbf9;border-color:#a9d4c5;transform:translateY(-1px)}
+.admin-dashboard-card .admin-card-icon{display:flex;align-items:center;justify-content:center;flex:0 0 44px;width:44px;height:44px;border-radius:13px;color:#087e69;background:#e8f6f0;font-size:21px;font-weight:800}
+.admin-dashboard-card .admin-card-copy{display:flex;flex-direction:column;min-width:0;gap:3px}
+.admin-dashboard-card strong{color:#173d35;font-size:14px;line-height:1.6}
+.admin-dashboard-card small{color:#788982;font-size:11px;line-height:1.6}
+.admin-page-toolbar{display:flex;align-items:center;gap:12px;margin:16px;padding:12px 14px;background:#fff;border:1px solid #e0eae5;border-radius:14px}
+.admin-page-toolbar button{flex:0 0 auto;margin:0;background:#e8f6f0;color:#087e69;border:1px solid #cce9dc}
+.admin-page-toolbar strong{color:#173d35;font-size:14px}
+.admin-page-content{min-width:0}
+.admin-page-content>h2:first-child{margin-top:18px}
+@media(max-width:600px){
+.admin-dashboard-head{margin:12px 10px;padding:15px}
+.admin-dashboard-search{width:calc(100% - 20px);margin:10px 10px 15px}
+.admin-section-title{margin:18px 10px 9px}
+.admin-dashboard-grid{gap:9px;margin:0 10px 18px}
+.admin-dashboard-card{gap:9px;min-height:82px;padding:10px;border-radius:14px}
+.admin-dashboard-card .admin-card-icon{flex-basis:38px;width:38px;height:38px;font-size:18px}
+.admin-dashboard-card strong{font-size:12px}
+.admin-dashboard-card small{font-size:10px}
+.admin-page-toolbar{margin:12px 10px;padding:10px}
+}
+/* END HAMRAH_ADMIN_APP_REDESIGN_CSS_V1 */
+
+
+/* HAMRAH_ADMIN_APP_POLISH_V2 */
+.admin-app-shell {
+  direction: rtl;
+  color: #173d35;
+}
+
+.admin-app-shell .admin-page > h2 {
+  margin: 20px 16px 9px;
+  padding: 0 11px 0 0;
+  border-right: 3px solid #07866d;
+  color: #173d35;
+  font-size: 17px;
+  line-height: 1.8;
+}
+
+.admin-app-shell .admin-page > p {
+  margin: 7px 16px 13px;
+  color: #687b74;
+  font-size: 12px;
+  line-height: 1.9;
+}
+
+.admin-app-shell .admin-page > table {
+  display: block;
+  width: calc(100% - 32px);
+  max-width: calc(100% - 32px);
+  margin: 12px 16px 24px;
+  overflow-x: auto;
+  box-sizing: border-box;
+  border: 1px solid #dce8e3;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 3px 12px rgba(20,55,45,.045);
+}
+
+.admin-app-shell .admin-page > table th {
+  background: #edf7f3;
+  color: #24584d;
+}
+
+.admin-app-shell .admin-page > table td {
+  color: #344d45;
+}
+
+.admin-app-shell .admin-page > table th,
+.admin-app-shell .admin-page > table td {
+  padding: 12px 10px;
+  font-size: 12px;
+}
+
+.admin-app-shell .admin-page button {
+  font-family: inherit;
+}
+
+.admin-app-shell .admin-page input,
+.admin-app-shell .admin-page select {
+  max-width: calc(100% - 8px);
+  box-sizing: border-box;
+  font-family: inherit;
+}
+
+.admin-app-shell .admin-page .admin-user-tools {
+  margin: 12px 16px;
+  box-sizing: border-box;
+}
+
+.admin-app-shell #admin-user-table-wrap {
+  min-width: 0;
+}
+
+.admin-app-shell #admin-chat-list > div,
+.admin-app-shell #market-store-list > section,
+.admin-app-shell #admin-reports-list > article {
+  border-color: #dce8e3 !important;
+  border-radius: 14px !important;
+  box-shadow: 0 3px 12px rgba(20,55,45,.045) !important;
+}
+
+.admin-app-shell .admin-page-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  box-sizing: border-box;
+}
+
+@media (max-width: 600px) {
+  .admin-app-shell .admin-page > h2 {
+    margin: 16px 10px 8px;
+    font-size: 16px;
+  }
+
+  .admin-app-shell .admin-page > p {
+    margin-right: 10px;
+    margin-left: 10px;
+  }
+
+  .admin-app-shell .admin-page > table {
+    width: calc(100% - 20px);
+    max-width: calc(100% - 20px);
+    margin: 10px;
+  }
+
+  .admin-app-shell .admin-page .admin-user-tools {
+    margin: 10px;
+  }
+
+  .admin-app-shell .admin-page-toolbar {
+    margin: 10px;
+  }
+}
+/* END HAMRAH_ADMIN_APP_POLISH_V2 */
+
+
+
+/* HAMRAH_ADMIN_DASHBOARD_FINAL_V1 */
+.admin-dashboard-head{
+  margin:16px;padding:20px 18px;color:#fff;
+  background:linear-gradient(135deg,#075b4b,#087e69 65%,#119477);
+  border:0;border-radius:20px;box-shadow:0 7px 20px rgba(5,91,75,.18);
+}
+.admin-dashboard-brand{display:flex;align-items:center;gap:12px}
+.admin-brand-mark{
+  display:flex;align-items:center;justify-content:center;
+  width:48px;height:48px;border-radius:15px;
+  color:#075b4b;background:#fff;font-size:25px;font-weight:900;
+}
+.admin-dashboard-brand h2{margin:0;color:#fff;font-size:20px;font-weight:900}
+.admin-dashboard-brand strong{display:block;margin-top:2px;color:#d9f4e9;font-size:13px}
+.admin-dashboard-head p{margin:13px 0 0;color:#e3f5ef;font-size:12px;line-height:1.9}
+.admin-overview{
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:10px;margin:14px 16px 20px;
+}
+.admin-stat{
+  position:relative;display:flex;flex-direction:column;align-items:flex-start;
+  justify-content:center;min-width:0;min-height:112px;padding:13px;
+  box-sizing:border-box;overflow:hidden;background:#fff;
+  border:1px solid #e4ece8;border-radius:17px;
+  box-shadow:0 4px 14px rgba(20,55,45,.055);
+}
+.admin-stat::before{content:"";position:absolute;top:0;right:0;left:0;height:4px;background:#2471dc}
+.admin-stat.total::before{background:#4388e8}
+.admin-stat.orders::before{background:#0b9b76}
+.admin-stat.pending::before{background:#e5a12b}
+.admin-stat.wallet::before{background:#8b6bd6}
+.admin-stat .admin-stat-icon{
+  display:flex;align-items:center;justify-content:center;
+  width:32px;height:32px;margin-bottom:5px;border-radius:10px;
+  background:#edf4ff;font-size:17px;
+}
+.admin-stat.orders .admin-stat-icon{background:#e8f7f1}
+.admin-stat.pending .admin-stat-icon{background:#fff5e3}
+.admin-stat.wallet .admin-stat-icon{background:#f2edff}
+.admin-stat strong{font-size:23px;line-height:1.5;font-weight:900;color:#173d35}
+.admin-stat span:last-child{color:#71817c;font-size:11px;line-height:1.7;font-weight:700}
+.admin-dashboard-card:nth-child(1) .admin-card-icon{background:#e8f1ff;color:#3978d4}
+.admin-dashboard-card:nth-child(2) .admin-card-icon{background:#e5f7ef;color:#07866d}
+.admin-dashboard-card:nth-child(3) .admin-card-icon{background:#fff3df;color:#d58b19}
+.admin-dashboard-card:nth-child(4) .admin-card-icon{background:#f1eaff;color:#8059c7}
+.admin-dashboard-card:nth-child(5) .admin-card-icon{background:#e5f5fa;color:#2385a0}
+.admin-dashboard-card:nth-child(6) .admin-card-icon{background:#ffebed;color:#d65d69}
+.admin-dashboard-card:nth-child(7) .admin-card-icon{background:#fff7dc;color:#b58a19}
+@media(max-width:600px){
+  .admin-dashboard-head{margin:12px 10px;padding:17px 15px;border-radius:17px}
+  .admin-dashboard-brand h2{font-size:19px}
+  .admin-brand-mark{width:43px;height:43px}
+  .admin-dashboard-head p{margin-top:10px;font-size:11px}
+  .admin-overview{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:12px 10px 18px}
+  .admin-stat{min-height:98px;padding:11px;border-radius:14px}
+  .admin-stat strong{font-size:22px}
+  .admin-stat span:last-child{font-size:11px}
+  .admin-dashboard-grid{gap:9px;margin-left:10px;margin-right:10px}
+}
+/* END HAMRAH_ADMIN_DASHBOARD_FINAL_V1 */
+
+
+/* HAMRAH_ADMIN_PREVIEW_MATCH_V1 */
+.admin-app-shell{
+  width:min(1160px,100%);
+  margin:0 auto;
+  padding:22px;
+  box-sizing:border-box;
+  background:#f4f7fd;
+  color:#17243a;
+}
+.admin-dashboard-head{
+  margin:0;
+  padding:26px;
+  border:0;
+  border-radius:22px;
+  color:#fff;
+  background:linear-gradient(120deg,#075b4b,#087e69 65%,#119477);
+  box-shadow:0 8px 22px rgba(5,91,75,.16);
+}
+.admin-dashboard-brand{gap:16px}
+.admin-brand-mark{
+  width:64px;
+  height:64px;
+  flex:0 0 64px;
+  border-radius:18px;
+  font-size:34px;
+}
+.admin-dashboard-brand h2{
+  color:#fff;
+  font-size:27px;
+}
+.admin-dashboard-brand strong{
+  color:#e0f6ee;
+  font-size:17px;
+}
+.admin-dashboard-head p{
+  color:#e3f5ef;
+  font-size:13px;
+}
+.admin-overview{
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:13px;
+  margin:20px 0;
+}
+.admin-stat{
+  min-height:135px;
+  padding:14px;
+  align-items:center;
+  text-align:center;
+  border-radius:18px;
+}
+.admin-stat .admin-stat-icon{
+  width:38px;
+  height:38px;
+  font-size:23px;
+}
+.admin-stat strong{font-size:27px}
+.admin-stat span:last-child{font-size:12px}
+.admin-dashboard-search{
+  width:100%;
+  height:56px;
+  margin:20px 0 25px;
+  padding:0 16px;
+  border:1px solid #d6dfec;
+  border-radius:15px;
+  background:#fff;
+  box-sizing:border-box;
+}
+.admin-section-title{
+  margin:22px 0 14px;
+  color:#17243a;
+  font-size:21px;
+}
+.admin-dashboard-grid{
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:13px;
+  margin:0 0 24px;
+}
+.admin-dashboard-card{
+  min-height:155px;
+  padding:17px 12px;
+  flex-direction:column;
+  justify-content:center;
+  align-items:center;
+  gap:8px;
+  text-align:center;
+  border:1px solid #dce4ef;
+  border-radius:19px;
+  background:#fff;
+  box-shadow:0 5px 14px rgba(38,59,89,.05);
+}
+.admin-dashboard-card[data-admin-target="admin-stores-page"]{order:1}
+.admin-dashboard-card[data-admin-target="admin-chats-page"]{order:2}
+.admin-dashboard-card[data-admin-target="admin-reports-page"]{order:3}
+.admin-dashboard-card[data-admin-target="admin-plans-page"]{order:4}
+.admin-dashboard-card[data-admin-target="admin-orders-page"]{order:5}
+.admin-dashboard-card[data-admin-target="admin-wallet-page"]{order:6}
+.admin-dashboard-card[data-admin-target="admin-users-page"]{order:7}
+.admin-dashboard-card .admin-card-icon{
+  flex:0 0 54px;
+  width:54px;
+  height:54px;
+  margin:0;
+  border-radius:17px;
+  font-size:28px;
+}
+.admin-dashboard-card .admin-card-copy{
+  align-items:center;
+  text-align:center;
+  gap:4px;
+}
+.admin-dashboard-card strong{
+  font-size:15px;
+  line-height:1.7;
+}
+.admin-dashboard-card small{
+  font-size:11px;
+  line-height:1.8;
+}
+.admin-dashboard-card[data-admin-target="admin-stores-page"] .admin-card-icon{background:#eee2ff;color:#7134d7}
+.admin-dashboard-card[data-admin-target="admin-chats-page"] .admin-card-icon{background:#ffe3e9;color:#e34f70}
+.admin-dashboard-card[data-admin-target="admin-reports-page"] .admin-card-icon{background:#d9fbf5;color:#079b91}
+.admin-dashboard-card[data-admin-target="admin-plans-page"] .admin-card-icon{background:#fff0bd;color:#e49a00}
+.admin-dashboard-card[data-admin-target="admin-orders-page"] .admin-card-icon{background:#dceeff;color:#1680ed}
+.admin-dashboard-card[data-admin-target="admin-wallet-page"] .admin-card-icon{background:#d9f8e9;color:#07966f}
+.admin-dashboard-card[data-admin-target="admin-users-page"] .admin-card-icon{background:#dceeff;color:#1680ed}
+.admin-dashboard-card:hover{
+  transform:translateY(-2px);
+  border-color:#9bcbbb;
+}
+@media(max-width:760px){
+  .admin-app-shell{padding:12px}
+  .admin-dashboard-head{
+    margin:0;
+    padding:19px 15px;
+    border-radius:18px;
+  }
+  .admin-brand-mark{
+    width:48px;
+    height:48px;
+    flex-basis:48px;
+    font-size:27px;
+  }
+  .admin-dashboard-brand h2{font-size:21px}
+  .admin-dashboard-brand strong{font-size:14px}
+  .admin-dashboard-head p{font-size:11px}
+  .admin-overview{
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:9px;
+    margin:13px 0 18px;
+  }
+  .admin-stat{
+    min-height:112px;
+    padding:10px;
+    border-radius:14px;
+  }
+  .admin-stat strong{font-size:23px}
+  .admin-stat span:last-child{font-size:11px}
+  .admin-dashboard-search{
+    height:49px;
+    margin:14px 0 20px;
+    font-size:13px;
+  }
+  .admin-section-title{
+    margin:18px 0 12px;
+    font-size:18px;
+  }
+  .admin-dashboard-grid{
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:10px;
+    margin:0 0 20px;
+  }
+  .admin-dashboard-card{
+    min-height:143px;
+    padding:12px 7px;
+    border-radius:15px;
+  }
+  .admin-dashboard-card .admin-card-icon{
+    flex-basis:48px;
+    width:48px;
+    height:48px;
+    font-size:25px;
+  }
+  .admin-dashboard-card strong{font-size:13px}
+  .admin-dashboard-card small{font-size:10px}
+}
+/* END HAMRAH_ADMIN_PREVIEW_MATCH_V1 */
+
 </style>
 </head>
 <body>
-<h1>پنل مدیریت Arif App</h1>
-<h2>کاربران</h2>
-<p>تعداد کاربران ثبت‌شده: ${appUsers.length}</p>
-${usersLoadError ? `<p>${escapeHtml(usersLoadError)}</p>` : ""}
-<table>
-<tr><th>نام و شماره تلفن</th><th>تاریخ ثبت‌نام</th></tr>
-${userRows}
-</table>
+<!-- HAMRAH_ADMIN_APP_REDESIGN_HTML_V1 -->
+<main class="admin-app-shell">
+<section id="admin-dashboard-page" class="admin-page">
+<header class="admin-dashboard-head">
+<div class="admin-dashboard-brand">
+<span class="admin-brand-mark">H</span>
+<div>
+<h2>HAMRAH</h2>
+<strong>پنل مدیریت</strong>
+</div>
+</div>
+<p>خوش آمدید؛ به مرکز مدیریت همراه خوش آمدید.</p>
+</header>
 
-<h2>درخواست‌های شارژ کیف پول</h2>
+<section class="admin-overview" aria-label="خلاصه مدیریت">
+<div class="admin-stat total">
+<span class="admin-stat-icon">👥</span>
+<strong>${appUsers.length.toLocaleString("fa-IR")}</strong>
+<span>کل کاربران</span>
+</div>
+<div class="admin-stat orders">
+<span class="admin-stat-icon">📦</span>
+<strong>${orders.length.toLocaleString("fa-IR")}</strong>
+<span>کل سفارش‌ها</span>
+</div>
+<div class="admin-stat pending">
+<span class="admin-stat-icon">⏳</span>
+<strong>${walletDeposits.filter(d => d.status === "pending").length.toLocaleString("fa-IR")}</strong>
+<span>شارژهای در انتظار</span>
+</div>
+<div class="admin-stat wallet">
+<span class="admin-stat-icon">💳</span>
+<strong>${walletDeposits.length.toLocaleString("fa-IR")}</strong>
+<span>کل درخواست‌های شارژ</span>
+</div>
+</section>
+<input id="admin-dashboard-search" class="admin-dashboard-search"
+ type="search" placeholder="جست‌وجوی بخش‌های مدیریت..." autocomplete="off">
+<h3 class="admin-section-title">مدیریت بخش‌ها</h3>
+<nav class="admin-dashboard-grid" aria-label="بخش‌های مدیریت">
+<a class="admin-dashboard-card" href="#users" data-admin-target="admin-users-page" data-admin-card data-search="کاربران user">
+<span class="admin-card-icon">👥</span><span class="admin-card-copy"><strong>کاربران</strong><small>فهرست، جست‌وجو و مدیریت کاربران</small></span></a>
+<a class="admin-dashboard-card" href="#wallet" data-admin-target="admin-wallet-page" data-admin-card data-search="امور مالی شارژ کیف پول">
+<span class="admin-card-icon">💳</span><span class="admin-card-copy"><strong>امور مالی</strong><small>درخواست‌های شارژ و بررسی پرداخت‌ها</small></span></a>
+<a class="admin-dashboard-card" href="#orders" data-admin-target="admin-orders-page" data-admin-card data-search="سفارش ها orders">
+<span class="admin-card-icon">📦</span><span class="admin-card-copy"><strong>سفارش‌ها</strong><small>پیگیری و بررسی سفارش‌ها</small></span></a>
+<a class="admin-dashboard-card" href="#stores" data-admin-target="admin-stores-page" data-admin-card data-search="فروشگاه بازار">
+<span class="admin-card-icon">🏪</span><span class="admin-card-copy"><strong>فروشگاه</strong><small>درخواست‌های ثبت و تأیید فروشگاه</small></span></a>
+<a class="admin-dashboard-card" href="#chats" data-admin-target="admin-chats-page" data-admin-card data-search="پیام رسان گفت و گو چت">
+<span class="admin-card-icon">💬</span><span class="admin-card-copy"><strong>پیام‌رسان</strong><small>گفت‌وگوها و مشاهده پیام‌ها</small></span></a>
+<a class="admin-dashboard-card" href="#reports" data-admin-target="admin-reports-page" data-admin-card data-search="گزارش شکایت">
+<span class="admin-card-icon">🛡️</span><span class="admin-card-copy"><strong>گزارش‌ها</strong><small>بررسی گزارش‌های کاربران</small></span></a>
+<a class="admin-dashboard-card" href="#plans" data-admin-target="admin-plans-page" data-admin-card data-search="پلن اشتراک دسترسی">
+<span class="admin-card-icon">⭐</span><span class="admin-card-copy"><strong>پلن‌ها و دسترسی‌ها</strong><small>نمای کلی طرح‌ها و دسترسی کاربران</small></span></a>
+</nav>
+</section>
+<section id="admin-plans-page" class="admin-page" hidden>
+<div class="admin-page-toolbar">
+<button type="button" data-admin-back>← داشبورد</button>
+<strong>پلن‌ها و دسترسی‌ها</strong>
+</div>
+
+<!-- HAMRAH_ADMIN_PLANS_DESIGN_HTML_V1 -->
+<section id="admin-plans" class="admin-plans">
+  <div class="admin-plans-head">
+    <div>
+      <h2>مدیریت پلن‌ها</h2>
+      <p>نمای کلی پلن‌ها و دسترسی کاربران</p>
+    </div>
+    <button type="button" class="admin-plans-add" disabled>+ افزودن پلن جدید</button>
+  </div>
+
+  <div class="admin-plans-stats">
+    <div class="admin-plans-stat">
+      <strong>${appUsers.length.toLocaleString("fa-IR")}</strong>
+      <span>کل کاربران</span>
+    </div>
+    <div class="admin-plans-stat">
+      <strong>—</strong>
+      <span>پلن فعال</span>
+    </div>
+    <div class="admin-plans-stat">
+      <strong>—</strong>
+      <span>در انتظار تأیید</span>
+    </div>
+  </div>
+
+  <div class="admin-plans-filters" aria-label="فیلتر پلن‌ها">
+    <span class="admin-plans-filter active">همه پلن‌ها</span>
+    <span class="admin-plans-filter">در انتظار</span>
+    <span class="admin-plans-filter">تأییدشده</span>
+  </div>
+
+  <div class="admin-plans-table-wrap">
+    <table id="admin-plans-table">
+      <thead>
+        <tr>
+          <th>کاربر</th>
+          <th>Player ID</th>
+          <th>پلن</th>
+          <th>وضعیت</th>
+          <th>تاریخ پایان</th>
+          <th>مشاهده</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td colspan="6" class="admin-plans-empty">اطلاعات پلن هنوز به این بخش متصل نشده است.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+<!-- END HAMRAH_ADMIN_PLANS_DESIGN_HTML_V1 -->
+</section>
+
+
+<section id="admin-users-page" class="admin-page" hidden>
+<div class="admin-page-toolbar">
+<button type="button" data-admin-back>← داشبورد</button>
+<strong>کاربران</strong>
+</div>
+<h2 id="admin-users">کاربران</h2>
+<p>تعداد کاربران ثبت‌شده: ${appUsers.length.toLocaleString("fa-IR")}</p>
+${usersLoadError ? `<p>${escapeHtml(usersLoadError)}</p>` : ""}
+<div class="admin-user-tools" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 16px">
+  <input id="admin-user-search" type="search" placeholder="جست‌وجو بر اساس نام، نام کاربری یا شماره تلفن" autocomplete="off" style="flex:1;min-width:220px">
+  <span id="admin-user-count" role="status" aria-live="polite"></span>
+</div>
+<div class="admin-user-table-wrap">
+<table id="admin-user-table">
+<thead><tr><th>نام و شماره تلفن</th><th>تاریخ ثبت‌نام</th></tr></thead>
+<tbody>${userRows}</tbody>
+</table>
+</div>
+<div class="admin-user-pagination" style="display:flex;align-items:center;justify-content:center;gap:12px;margin:12px 16px 28px">
+  <button type="button" id="admin-user-prev" disabled>صفحه قبل</button>
+  <span id="admin-user-page" aria-live="polite"></span>
+  <button type="button" id="admin-user-next">صفحه بعد</button>
+</div>
+
+
+</section>
+<section id="admin-wallet-page" class="admin-page" hidden>
+<div class="admin-page-toolbar">
+<button type="button" data-admin-back>← داشبورد</button>
+<strong>امور مالی و شارژ کیف پول</strong>
+</div>
+<h2 id="admin-wallet">درخواست‌های شارژ کیف پول</h2>
 <p>تعداد درخواست‌ها: ${walletDeposits.length}</p>
 ${walletLoadError ? `<p>${escapeHtml(walletLoadError)}</p>` : ""}
 <table>
@@ -721,7 +1779,14 @@ ${walletLoadError ? `<p>${escapeHtml(walletLoadError)}</p>` : ""}
 ${walletRows}
 </table>
 
-<h2>سفارش‌ها</h2>
+
+</section>
+<section id="admin-orders-page" class="admin-page" hidden>
+<div class="admin-page-toolbar">
+<button type="button" data-admin-back>← داشبورد</button>
+<strong>سفارش‌ها</strong>
+</div>
+<h2 id="admin-orders">سفارش‌ها</h2>
 <p>تعداد سفارش‌ها: ${orders.length}</p>
 ${ordersLoadError ? `<p>${escapeHtml(ordersLoadError)}</p>` : ""}
 <table>
@@ -729,13 +1794,27 @@ ${ordersLoadError ? `<p>${escapeHtml(ordersLoadError)}</p>` : ""}
 ${rows}
 </table>
 
-<h2>مدیریت درخواست‌های فروشگاه</h2>
+
+</section>
+<section id="admin-stores-page" class="admin-page" hidden>
+<div class="admin-page-toolbar">
+<button type="button" data-admin-back>← داشبورد</button>
+<strong>مدیریت فروشگاه</strong>
+</div>
+<h2 id="admin-stores">مدیریت درخواست‌های فروشگاه</h2>
 <p>درخواست‌های ثبت‌شده برای بررسی و تأیید فروشگاه‌ها</p>
 <button type="button" id="market-store-load">بارگذاری درخواست‌ها</button>
 <p id="market-store-status" role="status" aria-live="polite"></p>
 <div id="market-store-list"></div>
 
-<h2>گفت‌وگوهای کاربران</h2>
+
+</section>
+<section id="admin-chats-page" class="admin-page" hidden>
+<div class="admin-page-toolbar">
+<button type="button" data-admin-back>← داشبورد</button>
+<strong>پیام‌رسان و گفت‌وگوها</strong>
+</div>
+<h2 id="admin-chats">گفت‌وگوهای کاربران</h2>
 <p>این بخش فقط برای مدیر واردشده قابل دسترسی است.</p>
 <p id="admin-chat-status" role="status" aria-live="polite"></p>
 <div id="admin-chat-list-view">
@@ -748,20 +1827,127 @@ ${rows}
   <div id="admin-chat-messages"></div>
 </section>
 
-<h2>گزارش‌های کاربران</h2>
+
+</section>
+<section id="admin-reports-page" class="admin-page" hidden>
+<div class="admin-page-toolbar">
+<button type="button" data-admin-back>← داشبورد</button>
+<strong>گزارش‌های کاربران</strong>
+</div>
+<h2 id="admin-reports">گزارش‌های کاربران</h2>
 <p>گزارش‌های ثبت‌شده توسط کاربران برای بررسی مدیر</p>
 <button type="button" id="admin-reports-load">بارگذاری گزارش‌ها</button>
 <p id="admin-reports-status" role="status" aria-live="polite"></p>
 <div id="admin-reports-list"></div>
 
-<h2>سفارش‌ها</h2>
-<p>تعداد سفارش‌ها: ${orders.length}</p>
-${ordersLoadError ? `<p>${escapeHtml(ordersLoadError)}</p>` : ""}
-<table>
-<tr><th>شماره</th><th>محصول</th><th>قیمت</th><th>Player ID</th><th>پیگیری</th><th>وضعیت</th><th>تاریخ</th></tr>
-${rows}
-</table>
+
+</section>
+</main>
+<!-- END HAMRAH_ADMIN_APP_REDESIGN_HTML_V1 -->
 <script>
+(() => {
+  const shell = document.querySelector(".admin-app-shell");
+  if (!shell) return;
+  const pages = Array.from(shell.querySelectorAll(":scope > .admin-page"));
+  const search = document.getElementById("admin-dashboard-search");
+
+  function showPage(id) {
+    const target = pages.find(page => page.id === id);
+    if (!target) return;
+    pages.forEach(page => page.hidden = page !== target);
+    window.scrollTo(0, 0);
+  }
+
+  document.addEventListener("click", event => {
+    const card = event.target.closest("[data-admin-target]");
+    if (card) {
+      event.preventDefault();
+      showPage(card.dataset.adminTarget);
+      return;
+    }
+    if (event.target.closest("[data-admin-back]")) {
+      event.preventDefault();
+      showPage("admin-dashboard-page");
+    }
+  });
+
+  if (search) {
+    search.addEventListener("input", () => {
+      const q = search.value.trim().toLocaleLowerCase();
+      shell.querySelectorAll("[data-admin-card]").forEach(card => {
+        const content = ((card.dataset.search || "") + " " + card.textContent).toLocaleLowerCase();
+        card.hidden = !content.includes(q);
+      });
+    });
+  }
+
+  showPage("admin-dashboard-page");
+})();
+</script>
+
+<script>
+
+(() => {
+  const table = document.getElementById("admin-user-table");
+  const search = document.getElementById("admin-user-search");
+  const count = document.getElementById("admin-user-count");
+  const pageLabel = document.getElementById("admin-user-page");
+  const prev = document.getElementById("admin-user-prev");
+  const next = document.getElementById("admin-user-next");
+
+  if (!table || !search || !count || !pageLabel || !prev || !next) return;
+  const rows = Array.from(table.querySelectorAll("tbody tr"));
+  const pageSize = 20;
+  let page = 0;
+  let filtered = rows;
+
+  function renderUsers() {
+    const query = search.value.trim().toLocaleLowerCase();
+    filtered = rows.filter(row =>
+      (row.dataset.userSearch || row.textContent).toLocaleLowerCase().includes(query)
+    );
+
+    const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    page = Math.min(page, pages - 1);
+
+    const visible = new Set(
+      filtered.slice(page * pageSize, (page + 1) * pageSize)
+    );
+
+    rows.forEach(row => {
+      row.hidden = !visible.has(row);
+    });
+
+    count.textContent = "نتایج: " + filtered.length.toLocaleString("fa-IR");
+    pageLabel.textContent =
+      "صفحه " + (page + 1).toLocaleString("fa-IR") +
+      " از " + pages.toLocaleString("fa-IR");
+
+    prev.disabled = page === 0;
+    next.disabled = page >= pages - 1;
+  }
+
+  search.addEventListener("input", () => {
+    page = 0;
+    renderUsers();
+  });
+
+  prev.addEventListener("click", () => {
+    if (page > 0) {
+      page--;
+      renderUsers();
+    }
+  });
+
+  next.addEventListener("click", () => {
+    if ((page + 1) * pageSize < filtered.length) {
+      page++;
+      renderUsers();
+    }
+  });
+
+  renderUsers();
+})();
 
 document.querySelectorAll(".wallet-review").forEach(button => {
   button.addEventListener("click", async () => {
@@ -5990,4 +7176,3 @@ app.listen(PORT, "0.0.0.0", () => {
 });
 
 app.use(express.static(path.join(__dirname, 'public')));
-app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
