@@ -1,3 +1,4 @@
+const path = require('path');
 require("dotenv").config();
 const express = require("express");
 
@@ -5987,3 +5988,6 @@ app.listen(PORT, "0.0.0.0", () => {
     void arifCleanupExpiredChatMessages();
   }, 5 * 60 * 1000);
 });
+
+app.use(express.static(path.join(__dirname, 'public')));
+app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
