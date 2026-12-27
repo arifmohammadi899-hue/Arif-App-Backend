@@ -171,6 +171,30 @@ async function orderDbRequest(path, options = {}) {
 }
 
 app.post("/api/orders", async (req, res) => {
+  const session = marketSession(req);
+  if (!session) {
+    return res.status(401).json({
+      success: false,
+      message: "برای ثبت سفارش ابتدا وارد حساب کاربری شوید"
+    });
+  }
+
+  try {
+    const user = await marketUser(session.email);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: "حساب کاربری معتبر نیست؛ دوباره وارد شوید"
+      });
+    }
+  } catch (error) {
+    console.error("ORDER_USER_AUTH_ERROR:", error.message);
+    return res.status(503).json({
+      success: false,
+      message: "بررسی حساب کاربری فعلاً امکان‌پذیر نیست"
+    });
+  }
+
   const { product, price, playerId, tracking } = req.body || {};
 
   if (!product || !price || !playerId || !tracking) {
