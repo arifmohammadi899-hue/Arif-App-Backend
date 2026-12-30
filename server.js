@@ -1862,7 +1862,10 @@ ${rows}
 <p>گزارش‌های ثبت‌شده توسط کاربران برای بررسی مدیر</p>
 <button type="button" id="admin-reports-load">بارگذاری گزارش‌ها</button>
 <p id="admin-reports-status" role="status" aria-live="polite"></p>
+<h3>گزارش‌های گفت‌وگو</h3>
 <div id="admin-reports-list"></div>
+<h3>گزارش‌های آگهی</h3>
+<div id="admin-ad-reports-list"></div>
 
 
 </section>
@@ -2251,8 +2254,9 @@ document.getElementById("admin-chat-load").addEventListener("click", async funct
   const loadButton = document.getElementById("admin-reports-load");
   const statusBox = document.getElementById("admin-reports-status");
   const list = document.getElementById("admin-reports-list");
+  const adList = document.getElementById("admin-ad-reports-list");
 
-  if (!loadButton || !statusBox || !list) return;
+  if (!loadButton || !statusBox || !list || !adList) return;
 
   const reasons = {
     spam: "هرزنامه و اسپم",
@@ -2283,6 +2287,7 @@ document.getElementById("admin-chat-load").addEventListener("click", async funct
     loadButton.disabled = true;
     statusBox.textContent = "در حال دریافت گزارش‌ها...";
     list.replaceChildren();
+    adList.replaceChildren();
 
     try {
       const response = await fetch("/admin/api/chat/reports", {
@@ -2291,11 +2296,21 @@ document.getElementById("admin-chat-load").addEventListener("click", async funct
       });
       const data = await response.json();
 
+      const adResponse = await fetch("/admin/api/marketplace/ad-reports", {
+        credentials: "same-origin",
+        cache: "no-store"
+      });
+      const adData = await adResponse.json();
+
       if (!response.ok || !data.success) {
-        throw new Error(data.message || "دریافت گزارش‌ها ناموفق بود");
+        throw new Error(data.message || "دریافت گزارش‌های گفت‌وگو ناموفق بود");
       }
 
-      if (!data.reports.length) {
+      if (!adResponse.ok || !adData.success) {
+        throw new Error(adData.message || "دریافت گزارش‌های آگهی ناموفق بود");
+      }
+
+      if (!data.reports.length && !adData.reports.length) {
         statusBox.textContent = "هنوز گزارشی ثبت نشده است.";
         return;
       }
@@ -2353,8 +2368,44 @@ document.getElementById("admin-chat-load").addEventListener("click", async funct
         list.appendChild(card);
       });
 
+      const adReasons = {
+        scam: "کلاهبرداری",
+        wrong_price: "قیمت اشتباه",
+        wrong_info: "اطلاعات اشتباه",
+        duplicate: "آگهی تکراری",
+        other: "سایر",
+        illegal: "غیرقانونی یا غیراخلاقی",
+        wrong_category: "دسته‌بندی اشتباه",
+        unavailable: "ناموجود یا پاسخ نمی‌دهد"
+      };
+
+      adData.reports.forEach(function (report) {
+        const card = document.createElement("article");
+        card.style.cssText =
+          "border:1px solid #d8dee3;border-right:4px solid #16866f;border-radius:12px;padding:14px;margin:12px 0;background:#fff";
+
+        card.appendChild(makeText("h3", "گزارش آگهی #" + report.id));
+        card.appendChild(makeText("p", "شناسه آگهی: " + report.ad_id));
+        card.appendChild(makeText("p", "گزارش‌دهنده: " + report.reporter_id));
+        card.appendChild(makeText("p",
+          "دلیل: " + (adReasons[report.reason] || report.reason || "نامشخص")
+        ));
+        card.appendChild(makeText("p",
+          "توضیحات: " + (report.details || "توضیحی ثبت نشده است")
+        ));
+        card.appendChild(makeText("p",
+          "وضعیت: " + (report.status || "ثبت نشده")
+        ));
+        card.appendChild(makeText("small",
+          "تاریخ ثبت: " + formatDate(report.created_at)
+        ));
+
+        adList.appendChild(card);
+      });
+
       statusBox.textContent =
-        "تعداد گزارش‌های دریافت‌شده: " + data.reports.length;
+        "گزارش‌های گفت‌وگو: " + data.reports.length +
+        " — گزارش‌های آگهی: " + adData.reports.length;
     } catch (error) {
       statusBox.textContent = error.message || "خطا در دریافت گزارش‌ها";
     } finally {
@@ -5891,6 +5942,60 @@ app.get("/admin/api/chat/reports", async (req, res) => {
   }
 });
 
+
+/* ADMIN_MARKETPLACE_AD_REPORTS_API_V1 */
+app.get("/admin/api/marketplace/ad-reports", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+
+  if (!adminAuth.isAdmin(req)) {
+    return res.status(401).json({
+      success: false,
+      message: "دسترسی مدیر لازم است"
+    });
+  }
+
+  try {
+    const { base, key } = marketConfig();
+
+    const query = new URLSearchParams({
+      select: "id,ad_id,reporter_id,reason,details,status,created_at",
+      order: "created_at.desc",
+      limit: "200"
+    });
+
+    const response = await fetch(
+      base + "/rest/v1/ad_reports?" + query,
+      {
+        headers: {
+          apikey: key,
+          Authorization: "Bearer " + key
+        }
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error("ad_reports_read_failed_" + response.status);
+    }
+
+    const reports = await response.json();
+
+    return res.json({
+      success: true,
+      reports: Array.isArray(reports) ? reports : []
+    });
+  } catch (error) {
+    console.error(
+      "ADMIN_MARKETPLACE_AD_REPORTS_ERROR:",
+      String(error.message || error).slice(0, 200)
+    );
+
+    return res.status(503).json({
+      success: false,
+      message: "دریافت گزارش‌های آگهی ناموفق بود"
+    });
+  }
+});
+/* END ADMIN_MARKETPLACE_AD_REPORTS_API_V1 */
 
 /* END ADMIN_CHAT_VIEW_API */
 
