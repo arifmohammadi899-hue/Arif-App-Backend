@@ -2687,10 +2687,10 @@ async function marketUploadMedia(base, key, userId, dataUrl, kind) {
   const mime = match[1];
   const buffer = Buffer.from(match[2], "base64");
   const isVideo = mime.startsWith("video/");
-  const maxBytes = isVideo ? 20000000 : 7000000;
+  const maxBytes = isVideo ? 20000000 : 8000000;
 
   if (!buffer.length || buffer.length > maxBytes) {
-    throw new Error(isVideo ? "حجم ویدیو باید حداکثر ۲۰ مگابایت باشد" : "حجم هر عکس باید حداکثر ۷ مگابایت باشد");
+    throw new Error(isVideo ? "حجم ویدیو باید حداکثر ۲۰ مگابایت باشد" : "حجم هر عکس باید حداکثر ۸ مگابایت باشد");
   }
 
   const ext = ({
@@ -2781,10 +2781,14 @@ app.post("/api/marketplace/ads/:id/report", async (req, res) => {
       headers: { apikey: key, Authorization: "Bearer " + key, "Content-Type": "application/json", Prefer: "return=minimal" },
       body: JSON.stringify({ ad_id: adId, reporter_id: String(me.id), reason, details: String(req.body?.details || "").slice(0, 1000) || null })
     });
-    if (!r.ok && r.status !== 409) throw new Error("insert_" + r.status);
+    const dbResponseText = await r.text();
+    if (!r.ok && r.status !== 409) {
+      console.error("AD_REPORT_DB_ERROR:", r.status, dbResponseText.slice(0, 1200));
+      throw new Error("insert_" + r.status);
+    }
     res.json({ success: true, message: "گزارش ثبت شد" });
   } catch (e) {
-    console.error("AD_REPORT_ERROR:", e.message);
+    console.error("AD_REPORT_ERROR:", e?.stack || e?.message || String(e) || JSON.stringify(e));
     res.status(503).json({ success: false, message: "ثبت گزارش ناموفق بود" });
   }
 });
