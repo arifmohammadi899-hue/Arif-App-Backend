@@ -2283,6 +2283,148 @@ document.getElementById("admin-chat-load").addEventListener("click", async funct
     }).format(date);
   }
 
+  function addModerationActions(card, report, reportType) {
+    const panel = document.createElement("div");
+    panel.style.cssText = "border-top:1px solid #d8dee3;margin-top:14px;padding-top:12px;display:grid;gap:9px";
+
+    const heading = makeText("strong", "اقدامات مدیریت روی کاربر گزارش‌شده");
+    panel.appendChild(heading);
+
+    const warningReason = document.createElement("textarea");
+    warningReason.placeholder = "دلیل اخطار را بنویسید";
+    warningReason.rows = 2;
+    warningReason.maxLength = 200;
+    warningReason.style.cssText = "width:100%;box-sizing:border-box;padding:10px;border:1px solid #cbd5dc;border-radius:8px";
+
+    const warningMessage = document.createElement("textarea");
+    warningMessage.placeholder = "متن اعلان اخطار برای کاربر";
+    warningMessage.rows = 3;
+    warningMessage.maxLength = 1000;
+    warningMessage.style.cssText = "width:100%;box-sizing:border-box;padding:10px;border:1px solid #cbd5dc;border-radius:8px";
+
+    const banReason = document.createElement("textarea");
+    banReason.placeholder = "دلیل مسدودسازی حساب";
+    banReason.rows = 2;
+    banReason.maxLength = 500;
+    banReason.style.cssText = "width:100%;box-sizing:border-box;padding:10px;border:1px solid #cbd5dc;border-radius:8px";
+
+    const duration = document.createElement("select");
+    duration.style.cssText = "width:100%;padding:10px;border:1px solid #cbd5dc;border-radius:8px";
+    [
+      ["1h", "یک ساعت"],
+      ["24h", "۲۴ ساعت"],
+      ["7d", "۷ روز"],
+      ["30d", "۳۰ روز"],
+      ["permanent", "دائمی"]
+    ].forEach(function (item) {
+      const option = document.createElement("option");
+      option.value = item[0];
+      option.textContent = item[1];
+      duration.appendChild(option);
+    });
+
+    const result = makeText("p", "");
+    result.style.cssText = "margin:0;font-size:13px";
+
+    function makeButton(label, color) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.style.cssText = "padding:10px;border:0;border-radius:8px;background:" + color + ";color:white;font-weight:600;cursor:pointer";
+      return button;
+    }
+
+    async function perform(path, payload, button) {
+      button.disabled = true;
+      result.textContent = "در حال انجام عملیات...";
+      try {
+        const response = await fetch(path, {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(Object.assign({
+            report_type: reportType,
+            report_id: String(report.id)
+          }, payload))
+        });
+
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+          throw new Error(data.message || "عملیات انجام نشد");
+        }
+
+        result.textContent = data.message || "عملیات با موفقیت انجام شد";
+        result.style.color = "#16866f";
+      } catch (error) {
+        result.textContent = error.message || "خطا در ارتباط با سرور";
+        result.style.color = "#c0392b";
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    const warnButton = makeButton("ثبت اخطار و ارسال اعلان", "#16866f");
+    warnButton.addEventListener("click", function () {
+      const reason = warningReason.value.trim();
+      const message = warningMessage.value.trim();
+
+      if (!reason || !message) {
+        result.textContent = "دلیل اخطار و متن اعلان را وارد کنید.";
+        result.style.color = "#c0392b";
+        return;
+      }
+
+      if (!window.confirm("اخطار ثبت شود و اعلان از طریق ایمیل و اعلان برنامه ارسال گردد؟")) return;
+      perform("/admin/api/moderation/warn", {
+        reason: reason,
+        message: message
+      }, warnButton);
+    });
+
+    const banButton = makeButton("مسدودسازی حساب", "#c0392b");
+    banButton.addEventListener("click", function () {
+      const reason = banReason.value.trim();
+      if (!reason) {
+        result.textContent = "دلیل مسدودسازی را وارد کنید.";
+        result.style.color = "#c0392b";
+        return;
+      }
+
+      const permanent = duration.value === "permanent";
+      const question = permanent
+        ? "توجه: حساب کاربر به‌صورت دائمی مسدود شود؟"
+        : "حساب کاربر با مدت انتخاب‌شده مسدود شود؟";
+
+      if (!window.confirm(question)) return;
+
+      perform("/admin/api/moderation/ban", {
+        reason: reason,
+        duration: duration.value
+      }, banButton);
+    });
+
+    const unbanButton = makeButton("رفع مسدودی و فعال‌سازی حساب", "#3578b8");
+    unbanButton.addEventListener("click", function () {
+      if (!window.confirm("مسدودی این کاربر برداشته شود؟")) return;
+      perform("/admin/api/moderation/unban", {}, unbanButton);
+    });
+
+    panel.appendChild(makeText("label", "دلیل اخطار"));
+    panel.appendChild(warningReason);
+    panel.appendChild(makeText("label", "متن اعلان"));
+    panel.appendChild(warningMessage);
+    panel.appendChild(warnButton);
+    panel.appendChild(makeText("label", "مدت مسدودی"));
+    panel.appendChild(duration);
+    panel.appendChild(makeText("label", "دلیل مسدودسازی"));
+    panel.appendChild(banReason);
+    panel.appendChild(banButton);
+    panel.appendChild(unbanButton);
+    panel.appendChild(result);
+    card.appendChild(panel);
+  }
+
   async function loadReports() {
     loadButton.disabled = true;
     statusBox.textContent = "در حال دریافت گزارش‌ها...";
@@ -2365,6 +2507,7 @@ document.getElementById("admin-chat-load").addEventListener("click", async funct
         });
 
         card.appendChild(chatButton);
+        addModerationActions(card, report, "chat");
         list.appendChild(card);
       });
 
@@ -2400,6 +2543,14 @@ document.getElementById("admin-chat-load").addEventListener("click", async funct
           "تاریخ ثبت: " + formatDate(report.created_at)
         ));
 
+        card.appendChild(makeText("p",
+          "صاحب آگهی: " + (report.reported_name || "نامشخص") +
+          " — " + (report.reported_phone || "شماره ثبت نشده")
+        ));
+        if (report.ad_title) {
+          card.appendChild(makeText("p", "عنوان آگهی: " + report.ad_title));
+        }
+        addModerationActions(card, report, "ad");
         adList.appendChild(card);
       });
 
@@ -2715,19 +2866,59 @@ function marketConfig() {
   return { base: url.replace(/\/$/, ""), key };
 }
 
+async function getUserModeration(userId) {
+  const { base, key } = marketConfig();
+
+  const q = new URLSearchParams({
+    select: "status,reason,suspended_until",
+    user_id: "eq." + Number(userId),
+    limit: "1"
+  });
+
+  const r = await fetch(base + "/rest/v1/user_moderation?" + q, {
+    headers: { apikey: key, Authorization: "Bearer " + key }
+  });
+
+  if (!r.ok) throw new Error("user_moderation_lookup_failed");
+
+  const rows = await r.json();
+  return Array.isArray(rows) && rows.length ? rows[0] : null;
+}
+
 async function marketUser(email) {
   const { base, key } = marketConfig();
+
   const q = new URLSearchParams({
     select: "id,email",
     email: "eq." + email,
     limit: "1"
   });
+
   const r = await fetch(base + "/rest/v1/app_users?" + q, {
     headers: { apikey: key, Authorization: "Bearer " + key }
   });
+
   if (!r.ok) throw new Error("user_lookup_failed");
+
   const rows = await r.json();
-  return Array.isArray(rows) && rows.length ? rows[0] : null;
+  if (!Array.isArray(rows) || !rows.length) return null;
+
+  const user = rows[0];
+  const moderation = await getUserModeration(user.id);
+
+  if (!moderation) return user;
+
+  if (moderation.status === "permanent_ban") return null;
+
+  if (moderation.status === "temporary_ban") {
+    const until = moderation.suspended_until
+      ? Date.parse(moderation.suspended_until)
+      : NaN;
+
+    if (!Number.isFinite(until) || until > Date.now()) return null;
+  }
+
+  return user;
 }
 
 
@@ -5657,7 +5848,7 @@ app.get("/api/chat/conversations/:id/presence", async (req, res) => {
 
 require("./otp")(app);
 require("./sms-otp")(app);
-require("./password-auth")(app);
+require("./password-auth")(app, { getUserModeration });
 require("./arif-ai")(app, { marketSession, marketConfig });
 // SMS OTP disabled
 
@@ -5956,6 +6147,10 @@ app.get("/admin/api/marketplace/ad-reports", async (req, res) => {
 
   try {
     const { base, key } = marketConfig();
+    const headers = {
+      apikey: key,
+      Authorization: "Bearer " + key
+    };
 
     const query = new URLSearchParams({
       select: "id,ad_id,reporter_id,reason,details,status,created_at",
@@ -5965,23 +6160,98 @@ app.get("/admin/api/marketplace/ad-reports", async (req, res) => {
 
     const response = await fetch(
       base + "/rest/v1/ad_reports?" + query,
-      {
-        headers: {
-          apikey: key,
-          Authorization: "Bearer " + key
-        }
-      }
+      { headers }
     );
 
     if (!response.ok) {
       throw new Error("ad_reports_read_failed_" + response.status);
     }
 
-    const reports = await response.json();
+    const result = await response.json();
+    const reports = Array.isArray(result) ? result : [];
+
+    const adIds = [...new Set(
+      reports.map(r => String(r.ad_id || ""))
+        .filter(id => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id))
+    )];
+
+    let ads = [];
+    if (adIds.length) {
+      const adQuery = new URLSearchParams({
+        select: "id,user_id,title",
+        id: "in.(" + adIds.join(",") + ")"
+      });
+
+      const adResponse = await fetch(
+        base + "/rest/v1/marketplace_ads?" + adQuery,
+        { headers }
+      );
+
+      if (!adResponse.ok) {
+        throw new Error("ad_report_owners_read_failed_" + adResponse.status);
+      }
+
+      ads = await adResponse.json();
+    }
+
+    const adById = new Map(
+      (Array.isArray(ads) ? ads : []).map(ad => [String(ad.id), ad])
+    );
+
+    const userIds = [...new Set(
+      (Array.isArray(ads) ? ads : [])
+        .map(ad => String(ad.user_id || ""))
+        .filter(id => /^[0-9]+$/.test(id))
+    )];
+
+    let users = [];
+    if (userIds.length) {
+      const userQuery = new URLSearchParams({
+        select: "id,phone,first_name,surname,username",
+        id: "in.(" + userIds.join(",") + ")"
+      });
+
+      const userResponse = await fetch(
+        base + "/rest/v1/app_users?" + userQuery,
+        { headers }
+      );
+
+      if (!userResponse.ok) {
+        throw new Error("ad_report_users_read_failed_" + userResponse.status);
+      }
+
+      users = await userResponse.json();
+    }
+
+    const userById = new Map(
+      (Array.isArray(users) ? users : []).map(user => {
+        const name = [
+          user.first_name,
+          user.surname
+        ].filter(Boolean).join(" ").trim()
+          || String(user.username || ("کاربر " + user.id));
+
+        return [String(user.id), {
+          name,
+          phone: String(user.phone || "")
+        }];
+      })
+    );
 
     return res.json({
       success: true,
-      reports: Array.isArray(reports) ? reports : []
+      reports: reports.map(report => {
+        const ad = adById.get(String(report.ad_id)) || {};
+        const owner = userById.get(String(ad.user_id)) || {};
+
+        return {
+          ...report,
+          reported_user_id: ad.user_id || null,
+          reported_name: owner.name || (ad.user_id ? "کاربر " + ad.user_id : "صاحب آگهی پیدا نشد"),
+          reported_phone: owner.phone || "",
+          ad_title: ad.title || ""
+        };
+      })
     });
   } catch (error) {
     console.error(
@@ -6613,6 +6883,95 @@ async function arifSendChatMessagePush(
     );
   }
 }
+
+
+// HAMRAH_ADMIN_WARNING_FCM_V1
+async function arifSendAdminWarningPush({ userId, warningId, message, reason }) {
+  if (!arifFirebaseMessaging) {
+    return { status: "failed", error: "fcm_not_configured" };
+  }
+
+  if (!userId || !warningId) {
+    return { status: "failed", error: "invalid_warning_target" };
+  }
+
+  const { base, key } = marketConfig();
+  const query = new URLSearchParams({
+    select: "fcm_token",
+    user_id: "eq." + String(userId),
+    is_active: "eq.true"
+  });
+
+  const response = await fetch(
+    base + "/rest/v1/user_fcm_tokens?" + query.toString(),
+    {
+      headers: {
+        apikey: key,
+        Authorization: "Bearer " + key
+      },
+      signal: AbortSignal.timeout(15000)
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error("fcm_token_lookup_http_" + response.status);
+  }
+
+  const rows = await response.json();
+  const tokens = [...new Set(
+    (Array.isArray(rows) ? rows : [])
+      .map(row => String(row.fcm_token || ""))
+      .filter(token => token.length >= 50 && token.length <= 4096)
+  )].slice(0, 500);
+
+  if (!tokens.length) {
+    return { status: "failed", error: "no_active_fcm_tokens" };
+  }
+
+  const result = await arifFirebaseMessaging.sendEachForMulticast({
+    tokens,
+    data: {
+      type: "admin_warning",
+      warningId: String(warningId),
+      title: "اخطار مدیریتی HAMRAH",
+      message: String(message || "").slice(0, 1000),
+      reason: String(reason || "").slice(0, 200)
+    },
+    android: {
+      priority: "high",
+      ttl: 86400000
+    }
+  });
+
+  for (const [index, item] of result.responses.entries()) {
+    if (item.success) continue;
+
+    const code = item.error?.code || "unknown";
+    console.error("HAMRAH_ADMIN_WARNING_FCM_ERROR:", code);
+
+    if (
+      code === "messaging/registration-token-not-registered" ||
+      code === "messaging/invalid-registration-token"
+    ) {
+      await arifDeactivateInvalidFcmToken(
+        base, key, userId, tokens[index]
+      );
+    }
+  }
+
+  if (result.successCount > 0) {
+    return {
+      status: "sent",
+      error: result.failureCount > 0
+        ? "partial_fcm_acceptance_" + result.successCount +
+          "_success_" + result.failureCount + "_failure"
+        : ""
+    };
+  }
+
+  return { status: "failed", error: "fcm_rejected_all_tokens" };
+}
+// END HAMRAH_ADMIN_WARNING_FCM_V1
 
 // END ARIF_FCM_TOKEN_API_V1
 
@@ -7287,6 +7646,13 @@ require("./market-stores")(app, {
   marketSession,
   marketUser,
   adminAuth
+});
+
+/* ADMIN_MODERATION_MODULE_V1 */
+require("./admin-moderation")(app, {
+  marketConfig,
+  adminAuth,
+  sendAdminWarningPush: arifSendAdminWarningPush
 });
 
 /* ONLINE_SHOP_MODULE_V1 */

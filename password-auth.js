@@ -85,7 +85,38 @@ async function createProfilePhotoUrl(base, key, path) {
   }
 }
 
-module.exports = function (app) {
+module.exports = function (app, options = {}) {
+  const getUserModeration = options.getUserModeration;
+
+  async function rejectIfBlocked(userId, res) {
+    if (typeof getUserModeration !== "function") {
+      throw new Error("USER_MODERATION_CHECK_NOT_CONFIGURED");
+    }
+
+    const moderation = await getUserModeration(userId);
+    if (!moderation) return false;
+
+    let blocked = moderation.status === "permanent_ban";
+
+    if (moderation.status === "temporary_ban") {
+      const until = moderation.suspended_until
+        ? Date.parse(moderation.suspended_until)
+        : NaN;
+      blocked = !Number.isFinite(until) || until > Date.now();
+    }
+
+    if (!blocked) return false;
+
+    res.status(403).json({
+      success: false,
+      code: "ACCOUNT_SUSPENDED",
+      message: moderation.status === "permanent_ban"
+        ? "حساب شما به‌صورت دائمی مسدود شده است"
+        : "حساب شما به‌صورت موقت مسدود شده است"
+    });
+
+    return true;
+  }
   app.post("/api/auth/set-password", async (req, res) => {
     try {
       const email = String(req.body.email || "").trim().toLowerCase();
@@ -138,6 +169,8 @@ module.exports = function (app) {
       if (!emailResponse.ok) throw new Error("USER_LOOKUP_EMAIL_FAILED");
       const emailRows = await emailResponse.json();
       const existing = emailRows[0] || null;
+
+      if (existing && await rejectIfBlocked(existing.id, res)) return;
 
       if (existing && existing.phone_verified !== true) {
         return res.status(403).json({
@@ -299,7 +332,7 @@ module.exports = function (app) {
       }
 
       const filters = {
-        select: "email,phone,email_verified,phone_verified,password_hash,first_name,surname,username,country,dial_code,profile_photo_path",
+        select: "id,email,phone,email_verified,phone_verified,password_hash,first_name,surname,username,country,dial_code,profile_photo_path",
         limit: "1"
       };
 
@@ -335,6 +368,8 @@ module.exports = function (app) {
           message: "ایمیل یا شماره تلفن و گذرواژه اشتباه است"
         });
       }
+
+      if (await rejectIfBlocked(user.id, res)) return;
 
       return res.json({
         success: true,
@@ -1063,6 +1098,8 @@ module.exports = function (app) {
         });
       }
 
+      if (await rejectIfBlocked(user.id, res)) return;
+
       // HAMRAH_GOOGLE_LOGIN_PHONE_VERIFY_V1
       if (user.phone_verified !== true) {
         const accountId = String(user.id);
@@ -1337,6 +1374,8 @@ module.exports = function (app) {
 
       const users = await userResponse.json();
       const user = users[0];
+
+      if (user && await rejectIfBlocked(user.id, res)) return;
 
       if (!user || user.phone_verified !== true) {
         return res.status(403).json({
