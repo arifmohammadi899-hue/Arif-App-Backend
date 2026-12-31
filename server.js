@@ -4063,6 +4063,15 @@ app.get("/api/chat/conversations", async (req, res) => {
     }
 
     const myId = Number(me.id);
+    try {
+      const auth = { apikey: key, Authorization: "Bearer " + key };
+      const list = await fetch(base + "/rest/v1/chat_conversations?select=id&or=(user_one_id.eq." + myId + ",user_two_id.eq." + myId + ")", { headers: auth });
+      const ids = list.ok ? (await list.json()).map(c => c.id) : [];
+      if (ids.length) await fetch(base + "/rest/v1/chat_messages?conversation_id=in.(" + ids.join(",") + ")&sender_id=neq." + myId + "&delivered_at=is.null", {
+        method: "PATCH", headers: { ...auth, "Content-Type": "application/json", Prefer: "return=minimal" },
+        body: JSON.stringify({ delivered_at: new Date().toISOString() })
+      });
+    } catch (e) { console.error("DELIVERED_ERROR", e.message); }
     const q = new URLSearchParams({
       select: "id,user_one_id,user_two_id,conversation_type,created_at,last_message_at",
       or: "(user_one_id.eq." + myId + ",user_two_id.eq." + myId + ")",
@@ -4486,7 +4495,7 @@ app.get("/api/chat/conversations/:id/messages", async (req, res) => {
     }
 
     const q = new URLSearchParams({
-      select: "id,conversation_id,sender_id,message_type,message_text,image_path,call_id,created_at,read_at",
+      select: "id,conversation_id,sender_id,message_type,message_text,image_path,call_id,created_at,read_at,delivered_at",
       conversation_id: "eq." + conversationId,
       or: "(expires_at.is.null,expires_at.gt." + new Date().toISOString() + ")",
       order: "created_at.asc",
@@ -4512,7 +4521,8 @@ app.get("/api/chat/conversations/:id/messages", async (req, res) => {
         ? await arifChatSignedImage(m.image_path)
         : null,
       created_at: m.created_at,
-      read_at: m.read_at || null
+      read_at: m.read_at || null,
+        delivered_at: m.delivered_at || null
     })));
 
     return res.json({ success: true, current_user_id: me.id, messages: result });
