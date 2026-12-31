@@ -5594,6 +5594,128 @@ app.patch("/api/chat/conversations/:id/disappearing", async (req, res) => {
 /* END ARIF_CHAT_DISAPPEARING_API_V1 */
 
 
+
+/* ARIF_CHAT_TYPING_API_V1 */
+const arifChatTypingStates = new Map();
+
+async function arifChatTypingConversation(userId, otherId) {
+  const { base, key } = marketConfig();
+  const one = Math.min(Number(userId), Number(otherId));
+  const two = Math.max(Number(userId), Number(otherId));
+
+  const q = new URLSearchParams({
+    select: "id,user_one_id,user_two_id,conversation_type",
+    user_one_id: "eq." + one,
+    user_two_id: "eq." + two,
+    conversation_type: "eq.private",
+    limit: "1"
+  });
+
+  const r = await fetch(base + "/rest/v1/chat_conversations?" + q, {
+    headers: { apikey: key, Authorization: "Bearer " + key }
+  });
+
+  if (!r.ok) throw new Error("chat_typing_conversation_lookup_failed");
+
+  const rows = await r.json();
+  return Array.isArray(rows) ? rows[0] || null : null;
+}
+
+app.post("/api/chat/typing", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+
+  const session = marketSession(req);
+  if (!session) {
+    return res.status(401).json({ success: false, typing: false });
+  }
+
+  try {
+    const me = await marketUser(session.email);
+    if (!me) {
+      return res.status(404).json({ success: false, typing: false });
+    }
+
+    const otherId = Number(req.body && req.body.to);
+    if (!Number.isSafeInteger(otherId) || otherId <= 0 ||
+        otherId === Number(me.id)) {
+      return res.status(400).json({ success: false, typing: false });
+    }
+
+    const conversation = await arifChatTypingConversation(me.id, otherId);
+    if (!conversation) {
+      return res.status(404).json({ success: false, typing: false });
+    }
+
+    if (await arifChatIsBlocked(conversation, me.id)) {
+      return res.status(403).json({ success: false, typing: false });
+    }
+
+    const now = Date.now();
+
+    for (const [key, value] of arifChatTypingStates) {
+      if (!value || value.expiresAt <= now) {
+        arifChatTypingStates.delete(key);
+      }
+    }
+
+    arifChatTypingStates.set(
+      String(conversation.id) + ":" + String(me.id),
+      { expiresAt: now + 7000 }
+    );
+
+    return res.json({ success: true, typing: true });
+  } catch (e) {
+    console.error("ARIF_CHAT_TYPING_WRITE_ERROR:", String(e.message || e).slice(0, 150));
+    return res.status(503).json({ success: false, typing: false });
+  }
+});
+
+app.get("/api/chat/typing", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+
+  const session = marketSession(req);
+  if (!session) {
+    return res.status(401).json({ success: false, typing: false });
+  }
+
+  try {
+    const me = await marketUser(session.email);
+    if (!me) {
+      return res.status(404).json({ success: false, typing: false });
+    }
+
+    const fromId = Number(req.query.from);
+    if (!Number.isSafeInteger(fromId) || fromId <= 0 ||
+        fromId === Number(me.id)) {
+      return res.status(400).json({ success: false, typing: false });
+    }
+
+    const conversation = await arifChatTypingConversation(me.id, fromId);
+    if (!conversation) {
+      return res.json({ success: true, typing: false });
+    }
+
+    if (await arifChatIsBlocked(conversation, me.id)) {
+      return res.json({ success: true, typing: false });
+    }
+
+    const stateKey = String(conversation.id) + ":" + String(fromId);
+    const state = arifChatTypingStates.get(stateKey);
+    const typing = !!state && state.expiresAt > Date.now();
+
+    if (state && !typing) {
+      arifChatTypingStates.delete(stateKey);
+    }
+
+    return res.json({ success: true, typing });
+  } catch (e) {
+    console.error("ARIF_CHAT_TYPING_READ_ERROR:", String(e.message || e).slice(0, 150));
+    return res.status(503).json({ success: false, typing: false });
+  }
+});
+/* END ARIF_CHAT_TYPING_API_V1 */
+
+
 /* ARIF_CHAT_PRESENCE_API_V1 */
 
 app.post("/api/chat/presence/heartbeat", async (req, res) => {
