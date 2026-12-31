@@ -3848,6 +3848,39 @@ app.get("/api/chat/users/:id/profile", async (req, res) => {
       });
     }
 
+    // HAMRAH_DIRECTIONAL_PROFILE_BLOCK_CHECK_V1
+    // فقط اگر صاحب پروفایل، درخواست‌کننده را مسدود کرده باشد، دسترسی رد شود.
+    const profileBlockQuery = new URLSearchParams({
+      select: "id",
+      blocker_id: "eq." + targetId,
+      blocked_user_id: "eq." + myId,
+      limit: "1"
+    });
+
+    const profileBlockResponse = await fetch(
+      base + "/rest/v1/chat_blocks?" + profileBlockQuery,
+      {
+        headers: {
+          apikey: key,
+          Authorization: "Bearer " + key
+        }
+      }
+    );
+
+    if (!profileBlockResponse.ok) {
+      throw new Error("profile_block_lookup_failed");
+    }
+
+    const profileBlockRows = await profileBlockResponse.json();
+
+    if (Array.isArray(profileBlockRows) && profileBlockRows.length > 0) {
+      return res.status(403).json({
+        success: false,
+        blocked: true,
+        message: "این پروفایل در دسترس نیست"
+      });
+    }
+
     const uq = new URLSearchParams({
       select: "id,first_name,surname,username,profile_photo_path",
       id: "eq." + targetId,
